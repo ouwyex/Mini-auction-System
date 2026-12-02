@@ -414,7 +414,7 @@ def login():
         ip = auth.client_ip()
         # The attempt is counted before the password is checked; unknown emails are counted the same
         # way as real ones, so the lock message does not reveal which accounts exist.
-        attempt = auth.begin_attempt(database, email, ip, auth.is_known_device(email))
+        attempt = auth.begin_attempt(database, email, ip, auth.is_known_device(database, email))
         if attempt is None:
             auth.log_event(database, "login_throttled", email=email)
             database.commit()
@@ -436,7 +436,7 @@ def login():
                 return redirect(url_for("login_two_factor"))
             auth.attempt_succeeded(database, attempt, email, ip)
             start_session(user["id"], "password")
-            return auth.remember_device(redirect(url_for("home")), email)
+            return auth.remember_device(database, redirect(url_for("home")), email)
         auth.log_event(database, "login_failed", user_id=user["id"] if user else None, email=email,
                        details="blocked account" if user and password_ok else None)
         database.commit()
@@ -464,7 +464,8 @@ def login_two_factor():
         if user is None or user["is_blocked"] or not user["totp_enabled"]:
             session.clear()
             return redirect(url_for("login"))
-        attempt = auth.begin_attempt(database, user["email"], ip, auth.is_known_device(user["email"]))
+        # No known-device exemption here: guessing the second factor is limited the same way everywhere.
+        attempt = auth.begin_attempt(database, user["email"], ip)
         if attempt is None:
             auth.log_event(database, "2fa_throttled", user_id=user_id)
             database.commit()
@@ -482,7 +483,7 @@ def login_two_factor():
             if method == "recovery":
                 flash(f"You used a recovery code; {left} left. Create new ones on the Security page if you "
                       "lost your authenticator.", "error" if left <= 3 else "success")
-            return auth.remember_device(redirect(url_for("home")), user["email"])
+            return auth.remember_device(database, redirect(url_for("home")), user["email"])
         auth.log_event(database, "2fa_failed", user_id=user_id)
         database.commit()
         flash("The code is not valid. Enter the current 6-digit code or one recovery code.", "error")
@@ -535,7 +536,7 @@ def confirm_identity_or_flash(user, require_password=False, totp_only=False):
     if auth.ip_blocked(database, ip):
         flash(IP_LIMIT_MESSAGE, "error")
         return False
-    attempt = auth.begin_attempt(database, user["email"], ip, auth.is_known_device(user["email"]))
+    attempt = auth.begin_attempt(database, user["email"], ip)
     if attempt is None:
         flash(LOCKED_MESSAGE, "error")
         return False

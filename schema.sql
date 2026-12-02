@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS users (
     totp_secret TEXT,
     totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
     totp_last_step INTEGER,
+    -- Raised whenever the account's protection changes (2FA on/off/reset, "log out other sessions",
+    -- blocking). Known-device cookies carry it, so raising it cancels every one of them.
+    security_epoch INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -128,6 +131,8 @@ CREATE TABLE IF NOT EXISTS login_failures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL,
     ip TEXT NOT NULL,
+    -- 1 when the attempt came from a browser with a valid known-device cookie for this email.
+    known_device INTEGER NOT NULL DEFAULT 0 CHECK (known_device IN (0, 1)),
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_login_failures_email ON login_failures (email, ip, created_at);

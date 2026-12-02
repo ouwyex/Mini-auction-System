@@ -14,6 +14,11 @@ LATER_USER_COLUMNS = {
     "totp_secret": "TEXT",
     "totp_enabled": "INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1))",
     "totp_last_step": "INTEGER",
+    "security_epoch": "INTEGER NOT NULL DEFAULT 0",
+}
+# Same idea for login_failures (known-device flag added after the table was first created).
+LATER_LOGIN_FAILURE_COLUMNS = {
+    "known_device": "INTEGER NOT NULL DEFAULT 0 CHECK (known_device IN (0, 1))",
 }
 # Same idea for the lots table (item swaps).
 LATER_LOT_COLUMNS = {
@@ -54,6 +59,10 @@ def ensure_schema(connection):
     for column, definition in LATER_USER_COLUMNS.items():
         if column not in existing:
             connection.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+    existing_failure_columns = {row[1] for row in connection.execute("PRAGMA table_info(login_failures)")}
+    for column, definition in LATER_LOGIN_FAILURE_COLUMNS.items():
+        if column not in existing_failure_columns:
+            connection.execute(f"ALTER TABLE login_failures ADD COLUMN {column} {definition}")
     existing_lot_columns = {row[1] for row in connection.execute("PRAGMA table_info(lots)")}
     for column, definition in LATER_LOT_COLUMNS.items():
         if column not in existing_lot_columns:

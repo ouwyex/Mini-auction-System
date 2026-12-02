@@ -281,6 +281,43 @@ def test_known_device_is_not_locked_out_by_a_distributed_attack(client):
     assert logged_in_user(client) is not None
 
 
+def add_failures(count, known_device=0, email="alice@example.com"):
+    stamp = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
+        connection.executemany(
+            "INSERT INTO login_failures (email, ip, known_device, created_at) VALUES (?, ?, ?, ?)",
+            [(email, f"203.0.113.{n % 250}", known_device, stamp) for n in range(count)])
+
+
+def test_log_out_other_sessions_cancels_known_device_cookies(client):
+    add_user()
+    log_in(client)  # this browser becomes a known device...
+    post(client, "/account/sessions/revoke-others")  # ...until the account's protection changes
+    post(client, "/logout")
+    add_failures(auth.ACCOUNT_LIMIT)
+    assert b"Too many failed attempts" in log_in(client, ip="198.51.100.2").data
+
+
+def test_known_device_cookie_does_not_relax_the_second_factor(client):
+    add_user()
+    secret, _ = enable_2fa(client)
+    log_in(client)
+    post(client, "/login/2fa", {"code": code_at(secret)})  # full login: a fresh known-device cookie
+    post(client, "/logout")
+    add_failures(auth.ACCOUNT_LIMIT)
+    assert log_in(client, ip="198.51.100.2").headers["Location"] == "/login/2fa"  # password step: exempt
+    response = post(client, "/login/2fa", {"code": code_at(secret, 1)}, ip="198.51.100.2", follow_redirects=True)
+    assert logged_in_user(client) is None and b"Too many failed attempts" in response.data
+
+
+def test_known_devices_still_have_an_account_wide_cap(client):
+    add_user()
+    log_in(client)
+    post(client, "/logout")
+    add_failures(auth.KNOWN_DEVICE_ACCOUNT_LIMIT, known_device=1)
+    assert b"Too many failed attempts" in log_in(client, ip="198.51.100.2").data
+
+
 def test_forged_known_device_cookie_is_ignored(client):
     add_user()
     client.set_cookie(auth.KNOWN_DEVICE_COOKIE, "not-a-signed-value")

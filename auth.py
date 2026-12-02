@@ -6,8 +6,10 @@
     - one IP address: IP_LIMIT attempts in WINDOW, then HTTP 429 for every account;
     - one email from one IP: PAIR_LIMIT attempts in WINDOW (stops guessing one account);
     - one email from all IPs: ACCOUNT_LIMIT attempts in ACCOUNT_WINDOW (stops spread-out guessing).
-      Browsers where the user has logged in before carry a signed "known device" cookie and are
-      exempt from this account-wide limit, so a distributed attacker cannot lock the owner out.
+      Browsers where the user has logged in before carry a signed "known device" cookie; their
+      password attempts count against a separate, higher cap (KNOWN_DEVICE_ACCOUNT_LIMIT), so a
+      distributed attacker cannot lock the owner out. The cookie is bound to users.security_epoch,
+      which revoke_other_sessions raises, so it can be cancelled. It never relaxes 2FA checks.
   Counting by email, not by account, means unknown emails behave exactly like real ones, and an
   attacker on another IP cannot lock the owner out with a handful of wrong passwords.
 * Server-side sessions. The signed cookie only carries a random session token; the token's hash
@@ -34,6 +36,7 @@ ACCOUNT_LIMIT = 30
 KNOWN_DEVICE_COOKIE = "known_device"
 KNOWN_DEVICE_MAX_AGE = timedelta(days=180)
 KNOWN_DEVICE_MAX_ACCOUNTS = 5
+KNOWN_DEVICE_ACCOUNT_LIMIT = 100
 # Sessions end after this much inactivity, and in any case after the absolute lifetime.
 SESSION_IDLE_TIMEOUT = timedelta(hours=12)
 SESSION_MAX_AGE = timedelta(days=7)
@@ -70,11 +73,16 @@ def _email_blocked(database, email, ip, known_device):
     ).fetchone()[0]
     if pair >= PAIR_LIMIT:
         return True
+    since = (now() - ACCOUNT_WINDOW).isoformat()
     if known_device:
-        return False
+        # Known devices have their own, higher cap instead of no limit at all, in case a cookie is stolen.
+        known = database.execute(
+            "SELECT COUNT(*) FROM login_failures WHERE email = ? AND known_device = 1 AND created_at > ?",
+            (email, since),
+        ).fetchone()[0]
+        return known >= KNOWN_DEVICE_ACCOUNT_LIMIT
     total = database.execute(
-        "SELECT COUNT(*) FROM login_failures WHERE email = ? AND created_at > ?",
-        (email, (now() - ACCOUNT_WINDOW).isoformat()),
+        "SELECT COUNT(*) FROM login_failures WHERE email = ? AND created_at > ?", (email, since)
     ).fetchone()[0]
     return total >= ACCOUNT_LIMIT
 
@@ -91,7 +99,8 @@ def begin_attempt(database, email, ip, known_device=False):
             database.rollback()
             return None
         attempt_id = database.execute(
-            "INSERT INTO login_failures (email, ip, created_at) VALUES (?, ?, ?)", (email, ip, now().isoformat())
+            "INSERT INTO login_failures (email, ip, known_device, created_at) VALUES (?, ?, ?, ?)",
+            (email, ip, 1 if known_device else 0, now().isoformat()),
         ).lastrowid
         # Keep the table small: rows older than a day no longer affect any limit.
         database.execute("DELETE FROM login_failures WHERE created_at < ?", ((now() - timedelta(days=1)).isoformat(),))
@@ -118,9 +127,15 @@ def _device_serializer():
     return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="known-device")
 
 
-def _email_tag(email):
+def _email_tag(email, epoch):
     # Only a hash goes into the cookie, so it does not reveal which accounts were used in this browser.
-    return hashlib.sha256(("known-device:" + email).encode("utf-8")).hexdigest()[:20]
+    # The epoch makes every cookie issued before the last security change worthless.
+    return hashlib.sha256(f"known-device:{epoch}:{email}".encode("utf-8")).hexdigest()[:20]
+
+
+def _epoch(database, email):
+    row = database.execute("SELECT security_epoch FROM users WHERE email = ?", (email,)).fetchone()
+    return None if row is None else row["security_epoch"]
 
 
 def _known_tags():
@@ -134,14 +149,18 @@ def _known_tags():
     return [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
 
 
-def is_known_device(email):
-    """True if this browser has a signed cookie from an earlier successful login to this email."""
-    return _email_tag(email) in _known_tags()
+def is_known_device(database, email):
+    """True if this browser has a signed cookie from a successful login since the last security change.
+
+    Only used for the password step: the second factor is never relaxed by this cookie.
+    """
+    epoch = _epoch(database, email)
+    return epoch is not None and _email_tag(email, epoch) in _known_tags()
 
 
-def remember_device(response, email):
+def remember_device(database, response, email):
     """After a full successful login, mark this browser as known for the email."""
-    tag = _email_tag(email)
+    tag = _email_tag(email, _epoch(database, email))
     tags = [t for t in _known_tags() if t != tag][-(KNOWN_DEVICE_MAX_ACCOUNTS - 1):] + [tag]
     response.set_cookie(
         KNOWN_DEVICE_COOKIE, _device_serializer().dumps(tags), max_age=int(KNOWN_DEVICE_MAX_AGE.total_seconds()),
@@ -241,7 +260,12 @@ def revoke_session(database, token):
 
 
 def revoke_other_sessions(database, user_id, keep_token=None):
-    """End every session of the user except the current one. Returns how many were ended."""
+    """End every session of the user except the current one, and cancel all known-device cookies.
+
+    Called on every security change (2FA on/off/reset, "log out other sessions", blocking).
+    Returns how many sessions were ended.
+    """
+    database.execute("UPDATE users SET security_epoch = security_epoch + 1 WHERE id = ?", (user_id,))
     return database.execute(
         "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND token_hash <> ?",
         (now().isoformat(), user_id, hash_token(keep_token) if keep_token else ""),
