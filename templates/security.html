@@ -38,10 +38,11 @@
     <li>Install an authenticator app, for example Google Authenticator, Microsoft Authenticator, Aegis or 1Password.</li>
     <li>Scan this QR code with the app.<br><img class="qr-code" src="{{ setup['qr'] }}" alt="QR code for your authenticator app" width="200" height="200"></li>
     <li>Can't scan it? Enter this key by hand (time-based): <code class="totp-secret">{{ setup['secret'] }}</code></li>
-    <li>Type the 6-digit code the app shows to finish.</li>
+    <li>Type your password and the 6-digit code the app shows to finish.</li>
   </ol>
   <form method="post" action="{{ url_for('two_factor_enable') }}" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Your password <input type="password" name="password" required autocomplete="current-password"></label>
     <label>6-digit code <input type="text" name="code" required autofocus autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7"></label>
     <button type="submit">Turn on two-factor authentication</button>
   </form>

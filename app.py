@@ -414,7 +414,7 @@ def login():
         ip = auth.client_ip()
         # The attempt is counted before the password is checked; unknown emails are counted the same
         # way as real ones, so the lock message does not reveal which accounts exist.
-        attempt = auth.begin_attempt(database, email, ip)
+        attempt = auth.begin_attempt(database, email, ip, auth.is_known_device(email))
         if attempt is None:
             auth.log_event(database, "login_throttled", email=email)
             database.commit()
@@ -436,7 +436,7 @@ def login():
                 return redirect(url_for("login_two_factor"))
             auth.attempt_succeeded(database, attempt, email, ip)
             start_session(user["id"], "password")
-            return redirect(url_for("home"))
+            return auth.remember_device(redirect(url_for("home")), email)
         auth.log_event(database, "login_failed", user_id=user["id"] if user else None, email=email,
                        details="blocked account" if user and password_ok else None)
         database.commit()
@@ -464,7 +464,7 @@ def login_two_factor():
         if user is None or user["is_blocked"] or not user["totp_enabled"]:
             session.clear()
             return redirect(url_for("login"))
-        attempt = auth.begin_attempt(database, user["email"], ip)
+        attempt = auth.begin_attempt(database, user["email"], ip, auth.is_known_device(user["email"]))
         if attempt is None:
             auth.log_event(database, "2fa_throttled", user_id=user_id)
             database.commit()
@@ -482,7 +482,7 @@ def login_two_factor():
             if method == "recovery":
                 flash(f"You used a recovery code; {left} left. Create new ones on the Security page if you "
                       "lost your authenticator.", "error" if left <= 3 else "success")
-            return redirect(url_for("home"))
+            return auth.remember_device(redirect(url_for("home")), user["email"])
         auth.log_event(database, "2fa_failed", user_id=user_id)
         database.commit()
         flash("The code is not valid. Enter the current 6-digit code or one recovery code.", "error")
@@ -535,7 +535,7 @@ def confirm_identity_or_flash(user, require_password=False, totp_only=False):
     if auth.ip_blocked(database, ip):
         flash(IP_LIMIT_MESSAGE, "error")
         return False
-    attempt = auth.begin_attempt(database, user["email"], ip)
+    attempt = auth.begin_attempt(database, user["email"], ip, auth.is_known_device(user["email"]))
     if attempt is None:
         flash(LOCKED_MESSAGE, "error")
         return False
@@ -581,9 +581,14 @@ def two_factor_enable():
     user = security_user()
     if user["totp_enabled"] or not user["totp_secret"]:
         return redirect(url_for("account_security"))
-    if not confirm_identity_or_flash(user, totp_only=True):
+    # The password is required too: otherwise someone with a stolen session could bind 2FA to their
+    # own phone and keep the account for good.
+    if not confirm_identity_or_flash(user, require_password=True, totp_only=True):
         return redirect(url_for("account_security"))
     codes = twofactor.enable(database, user["id"])
+    notifications.create_notification(
+        database, user["id"], "Two-factor authentication was turned on for your account. If this was not you, "
+        "contact an administrator now.")
     # Anyone else who was logged in to this account is logged out once it gets better protection.
     auth.revoke_other_sessions(database, user["id"], session.get("sid"))
     auth.log_event(database, "2fa_enabled", user_id=user["id"])
@@ -623,6 +628,9 @@ def two_factor_disable():
         return redirect(url_for("account_security"))
     twofactor.disable(database, user["id"])
     auth.revoke_other_sessions(database, user["id"], session.get("sid"))
+    notifications.create_notification(
+        database, user["id"], "Two-factor authentication was turned off for your account. If this was not you, "
+        "contact an administrator now.")
     auth.log_event(database, "2fa_disabled", user_id=user["id"])
     database.commit()
     flash("Two-factor authentication is off. Your other sessions were logged out.", "success")
@@ -638,14 +646,6 @@ def revoke_other_sessions():
     database.commit()
     flash(f"Logged out of {count} other session{'' if count == 1 else 's'}.", "success")
     return redirect(url_for("account_security"))
-
-
-def mask_email(email):
-    """u***1@example.com: enough to tell people apart, not enough to collect their addresses."""
-    local, _, domain = (email or "").partition("@")
-    if not domain:
-        return "***"
-    return f"{local[0]}***{local[-1]}@{domain}" if len(local) > 2 else f"{local[:1]}***@{domain}"
 
 
 def people_on_lot(database, user_ids, full_email_ids):
@@ -666,7 +666,7 @@ def people_on_lot(database, user_ids, full_email_ids):
         elif row["first_name"] and row["last_name"]:
             label = f"{row['first_name']} {row['last_name'][:1]}."
         else:
-            label = mask_email(row["email"])
+            label = auth.mask_email(row["email"])
         people[row["id"]] = f"{label} (you)" if row["id"] == viewer else label
     return people
 

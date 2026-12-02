@@ -6,6 +6,8 @@
     - one IP address: IP_LIMIT attempts in WINDOW, then HTTP 429 for every account;
     - one email from one IP: PAIR_LIMIT attempts in WINDOW (stops guessing one account);
     - one email from all IPs: ACCOUNT_LIMIT attempts in ACCOUNT_WINDOW (stops spread-out guessing).
+      Browsers where the user has logged in before carry a signed "known device" cookie and are
+      exempt from this account-wide limit, so a distributed attacker cannot lock the owner out.
   Counting by email, not by account, means unknown emails behave exactly like real ones, and an
   attacker on another IP cannot lock the owner out with a handful of wrong passwords.
 * Server-side sessions. The signed cookie only carries a random session token; the token's hash
@@ -19,7 +21,8 @@ import hashlib
 import logging
 import secrets
 
-from flask import has_request_context, request
+from flask import current_app, has_request_context, request
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 logger = logging.getLogger("auction.security")
 
@@ -28,6 +31,9 @@ IP_LIMIT = 20
 PAIR_LIMIT = 5
 ACCOUNT_WINDOW = timedelta(hours=1)
 ACCOUNT_LIMIT = 30
+KNOWN_DEVICE_COOKIE = "known_device"
+KNOWN_DEVICE_MAX_AGE = timedelta(days=180)
+KNOWN_DEVICE_MAX_ACCOUNTS = 5
 # Sessions end after this much inactivity, and in any case after the absolute lifetime.
 SESSION_IDLE_TIMEOUT = timedelta(hours=12)
 SESSION_MAX_AGE = timedelta(days=7)
@@ -57,13 +63,15 @@ def ip_blocked(database, ip):
     return count >= IP_LIMIT
 
 
-def _email_blocked(database, email, ip):
+def _email_blocked(database, email, ip, known_device):
     pair = database.execute(
         "SELECT COUNT(*) FROM login_failures WHERE email = ? AND ip = ? AND created_at > ?",
         (email, ip, (now() - WINDOW).isoformat()),
     ).fetchone()[0]
     if pair >= PAIR_LIMIT:
         return True
+    if known_device:
+        return False
     total = database.execute(
         "SELECT COUNT(*) FROM login_failures WHERE email = ? AND created_at > ?",
         (email, (now() - ACCOUNT_WINDOW).isoformat()),
@@ -71,7 +79,7 @@ def _email_blocked(database, email, ip):
     return total >= ACCOUNT_LIMIT
 
 
-def begin_attempt(database, email, ip):
+def begin_attempt(database, email, ip, known_device=False):
     """Atomically check the limits and count this attempt.
 
     Returns the id of the attempt row (pass it to attempt_succeeded), or None when the email is
@@ -79,7 +87,7 @@ def begin_attempt(database, email, ip):
     """
     database.execute("BEGIN IMMEDIATE")
     try:
-        if _email_blocked(database, email, ip):
+        if _email_blocked(database, email, ip, known_device):
             database.rollback()
             return None
         attempt_id = database.execute(
@@ -104,16 +112,77 @@ def password_step_succeeded(database, attempt_id):
     database.execute("DELETE FROM login_failures WHERE id = ?", (attempt_id,))
 
 
+# --- Known devices ----------------------------------------------------------------------
+
+def _device_serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="known-device")
+
+
+def _email_tag(email):
+    # Only a hash goes into the cookie, so it does not reveal which accounts were used in this browser.
+    return hashlib.sha256(("known-device:" + email).encode("utf-8")).hexdigest()[:20]
+
+
+def _known_tags():
+    raw = request.cookies.get(KNOWN_DEVICE_COOKIE)
+    if not raw:
+        return []
+    try:
+        tags = _device_serializer().loads(raw, max_age=int(KNOWN_DEVICE_MAX_AGE.total_seconds()))
+    except BadSignature:
+        return []
+    return [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
+
+
+def is_known_device(email):
+    """True if this browser has a signed cookie from an earlier successful login to this email."""
+    return _email_tag(email) in _known_tags()
+
+
+def remember_device(response, email):
+    """After a full successful login, mark this browser as known for the email."""
+    tag = _email_tag(email)
+    tags = [t for t in _known_tags() if t != tag][-(KNOWN_DEVICE_MAX_ACCOUNTS - 1):] + [tag]
+    response.set_cookie(
+        KNOWN_DEVICE_COOKIE, _device_serializer().dumps(tags), max_age=int(KNOWN_DEVICE_MAX_AGE.total_seconds()),
+        httponly=True, samesite="Lax", secure=current_app.config["SESSION_COOKIE_SECURE"],
+    )
+    return response
+
+
 # --- Security log -----------------------------------------------------------------------
 
+def mask_email(email):
+    """u***1@example.com: enough to tell people apart, not enough to collect their addresses."""
+    local, _, domain = (email or "").partition("@")
+    if not domain:
+        return "***"
+    return f"{local[0]}***{local[-1]}@{domain}" if len(local) > 2 else f"{local[:1]}***@{domain}"
+
+
+def _clean(value, limit=200):
+    """No newlines or other control characters, so user input cannot forge extra log lines."""
+    if value is None:
+        return None
+    return "".join(ch if ch.isprintable() else "?" for ch in str(value))[:limit]
+
+
 def log_event(database, event, user_id=None, email=None, details=None):
-    """Store one security event. The caller commits."""
+    """Store one security event. The caller commits.
+
+    Text typed into the email box for an account that does not exist is not stored as is (people
+    sometimes type their password there); a masked form plus a short hash still links repeated tries.
+    """
     ip = client_ip() if has_request_context() else None
+    if email and user_id is None and not database.execute(
+            "SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+        email = f"unknown {mask_email(email)} #{hashlib.sha256(email.encode('utf-8')).hexdigest()[:8]}"
+    email, details, ip = _clean(email, 300), _clean(details), _clean(ip, 64)
     database.execute(
         "INSERT INTO security_events (user_id, email, event, ip, details, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (user_id, email, event, ip, details, now().isoformat()),
     )
-    logger.info("%s user_id=%s email=%s ip=%s %s", event, user_id, email, ip, details or "")
+    logger.info("%s user_id=%s email=%r ip=%r details=%r", event, user_id, email, ip, details)
 
 
 def recent_events(database, user_id=None, limit=20):

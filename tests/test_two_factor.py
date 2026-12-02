@@ -85,7 +85,7 @@ def enable_2fa(client, email="alice@example.com"):
     log_in(client, email)
     post(client, "/account/2fa/setup")
     secret = secret_of(email)
-    page = post(client, "/account/2fa/enable", {"code": code_at(secret, -1)})
+    page = post(client, "/account/2fa/enable", {"password": "password-123", "code": code_at(secret, -1)})
     codes = re.findall(CODE_RE, page.get_data(as_text=True))
     post(client, "/logout")
     return secret, codes
@@ -107,15 +107,29 @@ def test_setup_needs_a_valid_code_before_2fa_turns_on(client):
     page = client.get("/account/security").get_data(as_text=True)
     assert "data:image/svg+xml;base64," in page and "Finish setting up" in page
     secret = secret_of()
-    post(client, "/account/2fa/enable", {"code": wrong_code(secret)})
+    post(client, "/account/2fa/enable", {"password": "password-123", "code": wrong_code(secret)})
     assert run("SELECT totp_enabled FROM users")[0] == 0
-    response = post(client, "/account/2fa/enable", {"code": code_at(secret)})
+    response = post(client, "/account/2fa/enable", {"password": "password-123", "code": code_at(secret)})
     assert run("SELECT totp_enabled FROM users")[0] == 1
     codes = re.findall(CODE_RE, response.get_data(as_text=True))
     assert len(codes) == twofactor.RECOVERY_CODE_COUNT
     assert response.headers["Cache-Control"] == "no-store"
     # Only hashes are stored, never the plain recovery codes.
     assert run("SELECT COUNT(*) FROM recovery_codes WHERE code_hash = ?", (codes[0],))[0] == 0
+
+
+def test_turning_on_2fa_needs_the_password_and_notifies_the_user(client):
+    """A stolen session alone must not be enough to bind 2FA to the attacker's phone."""
+    add_user()
+    log_in(client)
+    post(client, "/account/2fa/setup")
+    secret = secret_of()
+    post(client, "/account/2fa/enable", {"password": "wrong-password", "code": code_at(secret)})
+    post(client, "/account/2fa/enable", {"code": code_at(secret, 1)})
+    assert run("SELECT totp_enabled FROM users")[0] == 0
+    post(client, "/account/2fa/enable", {"password": "password-123", "code": code_at(secret, 1)})
+    assert run("SELECT totp_enabled FROM users")[0] == 1
+    assert "turned on" in run("SELECT message FROM notifications")[0]
 
 
 def test_totp_secret_is_encrypted_in_the_database(client):
@@ -253,6 +267,30 @@ def test_lock_ends_after_the_window_and_success_clears_failures(client):
                (old,))[0] == 0
 
 
+def test_known_device_is_not_locked_out_by_a_distributed_attack(client):
+    add_user()
+    log_in(client)  # a real login marks this browser as a known device for alice
+    post(client, "/logout")
+    stamp = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
+        connection.executemany("INSERT INTO login_failures (email, ip, created_at) VALUES ('alice@example.com', ?, ?)",
+                               [(f"203.0.113.{n}", stamp) for n in range(auth.ACCOUNT_LIMIT)])
+    with nullcontext(flask_app.test_client()) as stranger:  # a second browser
+        assert b"Too many failed attempts" in log_in(stranger, ip="198.51.100.1").data
+    log_in(client, ip="198.51.100.2")  # the owner's browser still gets in
+    assert logged_in_user(client) is not None
+
+
+def test_forged_known_device_cookie_is_ignored(client):
+    add_user()
+    client.set_cookie(auth.KNOWN_DEVICE_COOKIE, "not-a-signed-value")
+    stamp = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
+        connection.executemany("INSERT INTO login_failures (email, ip, created_at) VALUES ('alice@example.com', ?, ?)",
+                               [(f"203.0.113.{n}", stamp) for n in range(auth.ACCOUNT_LIMIT)])
+    assert b"Too many failed attempts" in log_in(client).data
+
+
 def test_wrong_2fa_codes_count_towards_the_limit(client):
     add_user()
     secret, _ = enable_2fa(client)
@@ -309,7 +347,7 @@ def test_admin_page_needs_2fa(client):
     response = client.get("/admin")
     assert response.status_code == 302 and response.headers["Location"] == "/account/security"
     post(client, "/account/2fa/setup")
-    post(client, "/account/2fa/enable", {"code": code_at(secret_of("admin@example.com"))})
+    post(client, "/account/2fa/enable", {"password": "password-123", "code": code_at(secret_of("admin@example.com"))})
     assert client.get("/admin").status_code == 200
 
 
@@ -322,7 +360,8 @@ def test_admin_block_ends_sessions_and_reset_2fa(client):
         log_in(admin, "admin@example.com")
         post(admin, "/admin", {"action": "reset_2fa", "user_id": str(user_id)})
         assert run("SELECT totp_enabled, totp_secret FROM users WHERE id = ?", (user_id,)) == (0, None)
-        assert run("SELECT COUNT(*) FROM notifications WHERE user_id = ?", (user_id,))[0] == 1
+        assert run("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND message LIKE 'An administrator%'",
+                   (user_id,))[0] == 1
         log_in(client)  # the password alone works again
         assert logged_in_user(client) == user_id
         post(admin, "/admin", {"action": "block", "user_id": str(user_id)})
@@ -344,6 +383,16 @@ def test_security_log_records_logins_and_failures(client):
     assert events == ["login_failed", "login_success"]
     page = client.get("/account/security").get_data(as_text=True)
     assert "login failed" in page and "login success" in page
+
+
+def test_security_log_cannot_be_forged_and_hides_unknown_input(client):
+    log_in(client, email="evil@example.com\nlogin_success user_id=1", password="x")
+    log_in(client, email="MyS3cretPassw0rd", password="x")  # a password typed into the email box
+    stored = [row[0] for row in sqlite3.connect(flask_app.config["DATABASE"]).execute(
+        "SELECT email FROM security_events ORDER BY id")]
+    assert all("\n" not in value for value in stored)
+    assert not any("MyS3cretPassw0rd" in value or "evil@example.com" in value for value in stored)
+    assert all(value.startswith("unknown ") for value in stored)
 
 
 def test_bid_history_shows_names_not_emails(client):
@@ -371,7 +420,7 @@ def test_admin_without_2fa_sees_no_full_emails(client):
     log_in(client, "admin@example.com")
     assert b"seller@example.com" not in client.get(f"/lots/{lot}").data
     post(client, "/account/2fa/setup")
-    post(client, "/account/2fa/enable", {"code": code_at(secret_of("admin@example.com"))})
+    post(client, "/account/2fa/enable", {"password": "password-123", "code": code_at(secret_of("admin@example.com"))})
     assert b"seller@example.com" in client.get(f"/lots/{lot}").data
 
 
