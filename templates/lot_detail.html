@@ -7,10 +7,10 @@
     <span class="tag">{{ 'swapped' if swap else lot['status'] }} auction</span>{% if lot['accepts_swaps'] and lot['status'] == 'active' %} <span class="tag swap-tag">Accepts item swaps</span>{% endif %}
     <h1>{{ lot['title'] }}</h1>
     <p class="detail-description">{{ lot['description'] }}</p>
-    <div class="detail-meta"><span>Seller · {{ lot['seller_email'] }}</span><span>Closes · {{ lot['closes_at'] }} UTC</span></div>
+    <div class="detail-meta"><span>Seller · {{ people[lot['seller_id']] }}</span><span>Closes · {{ lot['closes_at'] }} UTC</span></div>
     <div class="detail-price"><span class="price-label">Current bid</span><strong class="price">{{ "%.2f"|format(lot['current_price']) }}</strong></div>
     {% if lot['status'] in ('closed', 'unsold') %}
-      {% if swap %}<p>This lot was swapped for <strong>{{ swap['item_title'] }}</strong> offered by {{ swap['offerer_email'] }}. It ended without a bidding winner.</p>
+      {% if swap %}<p>This lot was swapped for <strong>{{ swap['item_title'] }}</strong> offered by {{ people[swap['offerer_id']] }}. It ended without a bidding winner.</p>
       {% elif winner %}<p>Winner: <strong>{{ winner }}</strong> · Final price <strong>{{ "%.2f"|format(lot['current_price']) }}</strong></p>
       {% else %}<p>This lot closed without bids.</p>{% endif %}
     {% endif %}
@@ -54,14 +54,14 @@
   </section>
 </div>
 <section class="admin-section"><div class="section-head"><div><p class="eyebrow">The action so far</p><h2>Bid history</h2></div></div>
-{% if bids %}<ul class="data-list">{% for bid in bids %}<li><span><strong>{{ "%.2f"|format(bid['amount']) }}</strong> by {{ bid['bidder_email'] }}</span><span class="status-text">{{ bid['created_at'] }}</span></li>{% endfor %}</ul>
+{% if bids %}<ul class="data-list">{% for bid in bids %}<li><span><strong>{{ "%.2f"|format(bid['amount']) }}</strong> by {{ people[bid['bidder_id']] }}</span><span class="status-text">{{ bid['created_at'] }}</span></li>{% endfor %}</ul>
 {% else %}<div class="empty-state">No bids yet. Be the first to make a move.</div>{% endif %}
 </section>
 {% if offers is not none and (lot['accepts_swaps'] or offers) %}
 <section class="admin-section"><div class="section-head"><div><p class="eyebrow">Item swaps</p><h2>Swap offers</h2></div></div>
 {% if offers %}<p class="status-text">Accepting an offer closes the lot, rejects the other offers, and returns every bidder's deposit.</p>
 <ul class="data-list">{% for offer in offers %}<li>
-  <span><strong>{{ offer['item_title'] }}</strong>{% if offer['estimated_value'] %} · estimated value {{ "%.2f"|format(offer['estimated_value']) }}{% endif %}<br>{{ offer['item_description'] }}<br><span class="status-text">From {{ offer['offerer_email'] }} · {{ offer['created_at'] }} · {{ offer['status'] }}</span></span>
+  <span><strong>{{ offer['item_title'] }}</strong>{% if offer['estimated_value'] %} · estimated value {{ "%.2f"|format(offer['estimated_value']) }}{% endif %}<br>{{ offer['item_description'] }}<br><span class="status-text">From {{ people[offer['offerer_id']] }} · {{ offer['created_at'] }} · {{ offer['status'] }}</span></span>
   {% if offer['status'] == 'pending' and lot['status'] == 'active' %}<span class="list-actions">
     <form class="inline" method="post" action="{{ url_for('accept_swap', offer_id=offer['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Accept</button></form>
     <form class="inline" method="post" action="{{ url_for('reject_swap', offer_id=offer['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="secondary-button" type="submit">Reject</button></form>

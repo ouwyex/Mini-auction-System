@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import sqlite3
 
 from app import app as flask_app
-from test_app import add_user, client, lot_id, post  # noqa: F401  (client is a pytest fixture)
+from test_app import add_user, client, lot_id, post, grant_session  # noqa: F401  (client is a pytest fixture)
 
 
 def closing_time(lot):
@@ -14,7 +14,7 @@ def closing_time(lot):
 def login_and_pay(client, lot, email="buyer@example.com"):
     user = add_user(email)
     with client.session_transaction() as sess:
-        sess["user_id"] = user
+        grant_session(sess, user)
         sess["csrf_token"] = "test-token"
     post(client, f"/lots/{lot}/deposit")
 

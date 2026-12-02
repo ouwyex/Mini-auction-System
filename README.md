@@ -15,7 +15,7 @@ python seed.py
 python app.py
 ```
 
-Open http://127.0.0.1:5000. Demo accounts use `admin@example.com` with password `admin-demo`, or `user1@example.com` through `user4@example.com` with password `user-demo`.
+Open http://127.0.0.1:5000. Demo accounts use `admin@example.com` with password `admin-demo` (the admin page asks it to set up 2FA first), or `user1@example.com` through `user4@example.com` with password `user-demo`.
 
 `python migrate.py` safely converts existing `buyer` and `seller` roles to `user`, preserving user IDs, lots, bids, and password hashes. It also adds the wallet balance column, the `wallet_transactions` table, the filter index, the `swap_offers` table, and the `lots.accepts_swaps` column to an older database. Run it once when upgrading an existing database. The migration rebuilds only the users table with foreign key checks temporarily disabled; it does not reset auction data. `python seed.py` is for a demo database and resets all its rows (including wallet history) before loading sample data. Each demo user starts with a 500.00 wallet deposit.
 
@@ -86,9 +86,16 @@ Besides money, a lot can accept **an item instead of a bid**. The seller ticks "
 ## Security
 
 - **Two-factor authentication (TOTP).** Any account can turn on 2FA on the Security page (`/account/security`): scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password...) and confirm one code. After that, login has two steps: password, then a 6-digit code (`/login/2fa`, valid for 5 minutes). Codes from the previous/next 30 seconds are accepted for clock drift, and each code works only once (`users.totp_last_step`). Ten single-use recovery codes are shown once when 2FA is turned on; only their SHA-256 hashes are stored (`recovery_codes`). Turning 2FA off needs the password and a code; new recovery codes need a code. Logic lives in `twofactor.py`.
-- **Brute-force protection.** Five wrong passwords or 2FA codes in a row lock the account for 15 minutes (`users.failed_logins`, `users.locked_until`). The lock is checked before the password, so a locked account gives no hint about guesses. Unknown emails still run a password hash check, so response time does not reveal which accounts exist.
+- **Encrypted TOTP secrets.** `users.totp_secret` is encrypted with Fernet (AES + HMAC) using `TOTP_ENCRYPTION_KEY` from the environment, or a key generated once in `.totp_key` (git-ignored). A copy of the database alone does not reveal the secrets. Keep this key: without it every user's 2FA has to be reset.
+- **Administrators need 2FA.** An admin without 2FA is sent to the Security page instead of `/admin` (`REQUIRE_ADMIN_2FA`). The seeded `admin@example.com` therefore sets up 2FA on first use. An admin can reset 2FA for a user who lost both the phone and the recovery codes; the user is notified.
+- **Brute-force protection** (`auth.py`, table `login_failures`). Every login, 2FA and security-change attempt is counted *before* the password or code is checked (inside `BEGIN IMMEDIATE`, so parallel requests cannot get around the limit) and forgotten when it succeeds. Limits: 5 attempts per email from one IP in 15 minutes; 30 per email from all IPs in an hour; 20 from one IP in 15 minutes for any account (then HTTP 429). Because the per-account lock is tied to the IP, an attacker cannot lock the owner out with a few wrong passwords. Unknown emails are counted the same way as real ones, and they still run a password hash check, so neither the lock message nor the response time reveals which accounts exist.
+- **No account enumeration on registration.** Registering an email that already exists gives the same answer as a successful registration.
+- **Server-side sessions** (table `user_sessions`). The cookie holds a random token; only its hash is stored. Logging out revokes it, so a copied cookie stops working. Sessions end after 12 hours without activity and after 7 days. The Security page lists active sessions and can log out all others. Turning 2FA on or off logs out other sessions, and blocking a user ends all of their sessions.
+- **Security log** (table `security_events`, logger `auction.security`). Logins, failures, lockouts, 2FA changes, session revocations and admin actions are recorded with the IP address. Users see their own recent events on the Security page; admins see the latest 50 on the admin page.
+- **Privacy on lot pages.** Bidders, sellers and swap offerers are shown as "Alex S." (or a masked email like `u***1@example.com`). The full email is shown only to the person themselves, to both sides of a finished sale or swap (to arrange the hand-over), and to administrators.
 - **Session key.** Sessions are signed cookies, so the key protects every login. Set `SECRET_KEY` in the environment for deployment; without it a random key is created once in `.secret_key` (git-ignored). Never commit a key.
 - **Cookies and headers.** The session cookie is `HttpOnly` and `SameSite=Lax`; set `SESSION_COOKIE_SECURE=1` behind HTTPS (this also sends HSTS). Every response has a Content-Security-Policy without scripts, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`; login and account pages are `Cache-Control: no-store`.
+- **Behind a reverse proxy** set `BEHIND_PROXY=1` so the real client IP is taken from `X-Forwarded-For`. Do not set it without a proxy, or clients could fake their IP to escape the rate limits.
 - **Debug mode** is off by default; `FLASK_DEBUG=1` turns it on for local development only (the Werkzeug debugger can run code).
 - Already in place before: password hashing (Werkzeug), CSRF tokens on every POST, parameterized SQL, Jinja autoescaping, a new session on login, and blocked users are logged out on their next request.
 
@@ -101,7 +108,8 @@ python -m pytest
 ## Project structure
 
 - `app.py` — routes, access checks, CSRF checks, the home page filter, wallet pages, and auction actions.
-- `twofactor.py` — two-factor authentication (TOTP, QR code, recovery codes) and the login lockout.
+- `twofactor.py` — two-factor authentication (TOTP, QR code, encrypted secrets, recovery codes).
+- `auth.py` — login throttling, server-side sessions and the security log.
 - `notifications.py` — in-app notification helpers (outbid alerts, unread count, mark as read).
 - `wallet.py` — wallet helpers: top-ups, deposits, deposit settlement, and wallet history.
 - `swaps.py` — item swap offers: validation, accept/reject/withdraw, expiry, and clean-up when a lot is removed.
@@ -109,6 +117,6 @@ python -m pytest
 - `migrate.py` — preserves existing data while converting old account roles and adding the wallet tables.
 - `seed.py` — creates one admin, four funded users, six demo lots (two accept swaps, one with a pending offer), and bids backed by paid deposits.
 - `templates/` — Jinja pages; template autoescaping protects displayed content.
-- `tests/` — pytest coverage for roles, permissions, bidding, closing (`test_app.py`), the filter (`test_filter.py`), wallet history (`test_wallet.py`), the deposit rule (`test_deposits.py`), notifications (`test_notifications.py`), the 30-second soft close (`test_soft_close.py`), item swaps (`test_swaps.py`), 2FA and login protection (`test_two_factor.py`), and the team's QA requirements (`test_qa_requirements.py`).
+- `tests/` — pytest coverage for roles, permissions, bidding, closing (`test_app.py`), the filter (`test_filter.py`), wallet history (`test_wallet.py`), the deposit rule (`test_deposits.py`), notifications (`test_notifications.py`), the 30-second soft close (`test_soft_close.py`), item swaps (`test_swaps.py`), 2FA, throttling, sessions, the security log and privacy (`test_two_factor.py`), and the team's QA requirements (`test_qa_requirements.py`).
 
 Deployment must set `SECRET_KEY` (and `SESSION_COOKIE_SECURE=1` behind HTTPS); see Security above.

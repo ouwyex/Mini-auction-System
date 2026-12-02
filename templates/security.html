@@ -2,6 +2,8 @@
 {% block title %}Security | Mini Auction{% endblock %}
 {% block content %}<div class="page-heading"><div><p class="eyebrow">Your account</p><h1>Security</h1><p>Two-factor authentication (2FA) asks for a code from your phone after your password, so a stolen password alone is not enough to get into your account.</p></div></div>
 
+{% if admin_needs_2fa %}<p class="message error">Administrators must turn on two-factor authentication before they can use the admin page.</p>{% endif %}
+
 {% if recovery_codes %}
 <section class="admin-section recovery-box">
   <h2>Your recovery codes</h2>
@@ -55,5 +57,22 @@
     <button type="submit">Set up two-factor authentication</button>
   </form>
   {% endif %}
+</section>
+
+<section class="admin-section">
+  <div class="section-head"><div><p class="eyebrow">Where you are logged in</p><h2>Active sessions</h2></div></div>
+  <ul class="data-list">{% for item in sessions %}<li><span><strong>{{ item['user_agent'] or 'Unknown browser' }}</strong>{% if item['current'] %} <span class="tag">This device</span>{% endif %}<br><span class="status-text">IP {{ item['ip'] }} · signed in {{ item['created_at'] }} · last active {{ item['last_seen'] }} UTC</span></span></li>{% endfor %}</ul>
+  <form method="post" action="{{ url_for('revoke_other_sessions') }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary-button" type="submit">Log out all other sessions</button>
+  </form>
+  <p class="status-text">Sessions end after 12 hours without activity and after 7 days in any case.</p>
+</section>
+
+<section class="admin-section">
+  <div class="section-head"><div><p class="eyebrow">Recent activity</p><h2>Security log</h2></div></div>
+  {% if events %}<ul class="data-list">{% for event in events %}<li><span><strong>{{ event['event'].replace('_', ' ') }}</strong>{% if event['details'] %} · {{ event['details'] }}{% endif %}<br><span class="status-text">IP {{ event['ip'] or '-' }}</span></span><span class="status-text">{{ event['created_at'][:19].replace('T', ' ') }} UTC</span></li>{% endfor %}</ul>
+  {% else %}<div class="empty-state">No events yet.</div>{% endif %}
+  <p class="status-text">Don't recognise something here? Log out all other sessions, turn on 2FA and tell an administrator.</p>
 </section>
 {% endblock %}

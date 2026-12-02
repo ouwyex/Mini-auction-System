@@ -10,12 +10,10 @@ LATER_USER_COLUMNS = {
     "first_name": "TEXT",
     "last_name": "TEXT",
     "balance": "REAL NOT NULL DEFAULT 0 CHECK (balance >= 0)",
-    # Two-factor authentication and login brute-force protection.
+    # Two-factor authentication.
     "totp_secret": "TEXT",
     "totp_enabled": "INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1))",
     "totp_last_step": "INTEGER",
-    "failed_logins": "INTEGER NOT NULL DEFAULT 0",
-    "locked_until": "TEXT",
 }
 # Same idea for the lots table (item swaps).
 LATER_LOT_COLUMNS = {

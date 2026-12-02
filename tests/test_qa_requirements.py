@@ -4,7 +4,7 @@ import sqlite3
 import threading
 
 from app import app as flask_app
-from test_app import client, post, login, lot_id, add_user  # noqa: F401
+from test_app import client, post, login, lot_id, add_user, grant_session  # noqa: F401
 
 
 def db():
@@ -57,13 +57,13 @@ def test_tc05_two_parallel_bids_only_one_wins(client):
     for uid in (a, b):                                          # both pay the deposit first, then race
         with flask_app.test_client() as c:
             with c.session_transaction() as s:
-                s["user_id"] = uid; s["csrf_token"] = "test-token"
+                grant_session(s, uid); s["csrf_token"] = "test-token"
             c.post(f"/lots/{lid}/deposit", data={"csrf_token": "test-token"})
     results = []
     def bid(uid):
         with flask_app.test_client() as c:
             with c.session_transaction() as s:
-                s["user_id"] = uid; s["csrf_token"] = "test-token"
+                grant_session(s, uid); s["csrf_token"] = "test-token"
             results.append(c.post(f"/lots/{lid}/bid", data={"amount": "10", "csrf_token": "test-token"}).status_code)
     ts = [threading.Thread(target=bid, args=(u,)) for u in (a, b)]
     [t.start() for t in ts]; [t.join() for t in ts]

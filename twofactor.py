@@ -5,16 +5,19 @@ for an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 
 and switches 2FA on only after the user types one valid code. At the same time the user gets
 ten single-use recovery codes for the case when the phone is lost.
 
-Wrong passwords and wrong codes both count towards one per-account limit: after
-MAX_FAILED_ATTEMPTS failures in a row the account cannot log in for LOCKOUT_PERIOD.
+The TOTP secret is stored encrypted (Fernet: AES-128-CBC + HMAC-SHA256) with a key that is kept
+outside the database (TOTP_ENCRYPTION_KEY), so a leaked database copy does not reveal the secrets.
+Throttling of wrong codes lives in auth.py.
 """
 from base64 import b64encode
-from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import logging
 import secrets
 import time
 
+from cryptography.fernet import Fernet, InvalidToken
+from flask import current_app
 import pyotp
 import qrcode
 import qrcode.image.svg
@@ -25,10 +28,29 @@ VALID_WINDOW = 1
 RECOVERY_CODE_COUNT = 10
 # No 0/O or 1/I/L, so codes are easy to copy from paper. 10 characters from 31 symbols is ~49 bits.
 RECOVERY_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
-MAX_FAILED_ATTEMPTS = 5
-LOCKOUT_PERIOD = timedelta(minutes=15)
 # How long the "password was right, now enter the code" step stays valid.
 PENDING_LOGIN_SECONDS = 300
+
+
+# --- Encryption of the stored secret ---------------------------------------------------
+
+def _fernet():
+    return Fernet(current_app.config["TOTP_ENCRYPTION_KEY"])
+
+
+def encrypt_secret(secret):
+    return _fernet().encrypt(secret.encode("ascii")).decode("ascii")
+
+
+def decrypt_secret(stored):
+    """The plain base32 secret, or None if there is none or it cannot be decrypted (wrong key)."""
+    if not stored:
+        return None
+    try:
+        return _fernet().decrypt(stored.encode("ascii")).decode("ascii")
+    except (InvalidToken, ValueError):
+        logging.getLogger("auction.security").error("A TOTP secret could not be decrypted; check TOTP_ENCRYPTION_KEY.")
+        return None
 
 
 # --- TOTP -------------------------------------------------------------------------------
@@ -70,12 +92,13 @@ def matching_step(secret, code, now=None):
     return None
 
 
-def use_totp_code(database, user_id, secret, code):
+def use_totp_code(database, user_id, stored_secret, code):
     """Check a TOTP code and mark its time step as used, so the same code cannot be replayed.
 
-    The conditional UPDATE makes the replay check safe even when two requests arrive at once.
+    stored_secret is the encrypted value from users.totp_secret. The conditional UPDATE makes the
+    replay check safe even when two requests arrive at once.
     """
-    step = matching_step(secret, normalize_code(code))
+    step = matching_step(decrypt_secret(stored_secret), normalize_code(code))
     if step is None:
         return False
     cursor = database.execute(
@@ -144,7 +167,7 @@ def start_setup(database, user_id):
     secret = new_secret()
     database.execute(
         "UPDATE users SET totp_secret = ?, totp_enabled = 0, totp_last_step = NULL WHERE id = ?",
-        (secret, user_id),
+        (encrypt_secret(secret), user_id),
     )
     return secret
 
@@ -160,34 +183,3 @@ def disable(database, user_id):
         (user_id,),
     )
     database.execute("DELETE FROM recovery_codes WHERE user_id = ?", (user_id,))
-
-
-# --- Brute-force protection -------------------------------------------------------------
-
-def locked_until(user):
-    """The end of the lockout as a datetime, or None if the account is not locked."""
-    if not user["locked_until"]:
-        return None
-    try:
-        until = datetime.fromisoformat(user["locked_until"])
-    except ValueError:
-        return None
-    return until if until > datetime.now(timezone.utc) else None
-
-
-def record_failure(database, user_id):
-    """Count one wrong password or code; lock the account after too many in a row."""
-    row = database.execute("SELECT failed_logins FROM users WHERE id = ?", (user_id,)).fetchone()
-    if row is None:
-        return
-    failures = row["failed_logins"] + 1
-    if failures >= MAX_FAILED_ATTEMPTS:
-        until = (datetime.now(timezone.utc) + LOCKOUT_PERIOD).isoformat()
-        database.execute("UPDATE users SET failed_logins = 0, locked_until = ? WHERE id = ?", (until, user_id))
-    else:
-        database.execute("UPDATE users SET failed_logins = ? WHERE id = ?", (failures, user_id))
-    database.commit()
-
-
-def reset_failures(database, user_id):
-    database.execute("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?", (user_id,))

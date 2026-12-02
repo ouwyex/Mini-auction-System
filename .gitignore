@@ -4,3 +4,4 @@ __pycache__/
 auction.db
 *.py[cod]
 .secret_key
+.totp_key

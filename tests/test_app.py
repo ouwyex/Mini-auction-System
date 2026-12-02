@@ -1,10 +1,12 @@
 """End-to-end tests for account roles and the auction process."""
 from datetime import datetime, timedelta, timezone
+import secrets
 import sqlite3
 
 import pytest
 from werkzeug.security import generate_password_hash
 
+import auth
 from app import app as flask_app
 from migrate import migrate
 from seed import seed
@@ -13,7 +15,8 @@ from seed import seed
 @pytest.fixture
 def client(tmp_path):
     database_path = tmp_path / "test-auction.db"
-    flask_app.config.update(TESTING=True, SECRET_KEY="test-secret", DATABASE=str(database_path))
+    flask_app.config.update(TESTING=True, SECRET_KEY="test-secret", DATABASE=str(database_path),
+                            REQUIRE_ADMIN_2FA=False)
     with flask_app.app_context():
         from db import BASE_DIR
         connection = sqlite3.connect(database_path)
@@ -38,10 +41,23 @@ def add_user(email, role="user", blocked=0, balance=1000):
         return cursor.lastrowid
 
 
+def grant_session(sess, user_id):
+    """Log a test client in like start_session does: the cookie plus a server-side session row."""
+    token = secrets.token_urlsafe(16)
+    stamp = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
+        connection.execute(
+            "INSERT INTO user_sessions (token_hash, user_id, created_at, last_seen) VALUES (?, ?, ?, ?)",
+            (auth.hash_token(token), user_id, stamp, stamp),
+        )
+    sess["user_id"] = user_id
+    sess["sid"] = token
+
+
 def login(client, email, role="user"):
     user_id = add_user(email, role)
     with client.session_transaction() as sess:
-        sess["user_id"] = user_id
+        grant_session(sess, user_id)
         sess["csrf_token"] = "test-token"
     return user_id
 
@@ -73,8 +89,14 @@ def test_registration_creates_user_role_and_duplicate_email_is_rejected(client):
     with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
         row = connection.execute("SELECT password_hash, role, first_name, last_name FROM users").fetchone()
     assert row[0] != "password-123" and row[1] == "user" and row[2:] == ("Alex", "Smith")
-    duplicate = post(client, "/register", {"first_name": "Alex", "last_name": "Smith", "email": "new@example.com", "password": "password-123"})
-    assert b"already exists" in duplicate.data
+    first_page = client.get(response.headers["Location"]).data
+    duplicate = post(client, "/register", {"first_name": "Mallory", "last_name": "X", "email": "new@example.com", "password": "other-password"})
+    # The duplicate is refused, but the answer looks exactly like a successful registration,
+    # so the form cannot be used to find out which emails have accounts.
+    assert duplicate.status_code == 302 and duplicate.headers["Location"] == response.headers["Location"]
+    assert client.get(duplicate.headers["Location"]).data == first_page
+    with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
+        assert connection.execute("SELECT COUNT(*), first_name FROM users").fetchone() == (1, "Alex")
 
 
 def test_guest_is_redirected_from_create_and_bid(client):
@@ -99,7 +121,7 @@ def test_user_cannot_bid_on_own_lot_and_bid_step_is_enforced(client):
     assert b"own lot" in post(client, f"/lots/{own_lot}/bid", {"amount": "10"}, follow_redirects=True).data
     bidder = add_user("bidder@example.com")
     with client.session_transaction() as sess:
-        sess["user_id"] = bidder
+        grant_session(sess, bidder)
     assert b"Pay the 1.00 deposit" in post(client, f"/lots/{own_lot}/bid", {"amount": "10"}, follow_redirects=True).data
     post(client, f"/lots/{own_lot}/deposit")  # bidding needs a paid deposit (10% of the start price)
     assert b"at least 10.00" in post(client, f"/lots/{own_lot}/bid", {"amount": "9"}, follow_redirects=True).data
@@ -133,7 +155,17 @@ def test_closing_sets_closed_or_unsold_and_earlier_tie_wins(client):
         assert connection.execute("SELECT status FROM lots WHERE id = ?", (expired,)).fetchone()[0] == "closed"
         assert connection.execute("SELECT status FROM lots WHERE id = ?", (unsold,)).fetchone()[0] == "unsold"
     response = client.get(f"/lots/{expired}")
-    assert b"first@example.com" in response.data and b"Winner" in response.data
+    # Guests see the winner, but not their email address.
+    assert b"f***t@example.com" in response.data and b"Winner" in response.data
+    assert b"first@example.com" not in response.data and b"second@example.com" not in response.data
+    # The seller and the winner see each other's full email to arrange the hand-over.
+    with client.session_transaction() as sess:
+        grant_session(sess, seller)
+    assert b"first@example.com" in client.get(f"/lots/{expired}").data
+    with client.session_transaction() as sess:
+        grant_session(sess, first)
+    page = client.get(f"/lots/{expired}").data
+    assert b"seller@example.com" in page and b"second@example.com" not in page
 
 
 def test_ownership_checks_block_other_lots_and_lots_with_bids(client):
@@ -165,7 +197,7 @@ def test_admin_actions_and_csrf_protection(client):
     with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
         assert connection.execute("SELECT is_blocked FROM users WHERE id = ?", (user_id,)).fetchone()[0] == 1
     with client.session_transaction() as sess:
-        sess["user_id"] = admin_id
+        grant_session(sess, admin_id)
     assert client.post("/admin", data={"action": "unblock", "user_id": str(user_id)}).status_code == 400
 
 
