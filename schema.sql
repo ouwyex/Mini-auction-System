@@ -1,4 +1,4 @@
-﻿-- Seven tables form the small auction database.
+-- The auction database: users, lots and bids, money (deposits, wallet history), swaps, social and safety tables.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -25,6 +25,17 @@ CREATE TABLE IF NOT EXISTS lots (
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed', 'unsold')),
     -- 1 when the seller also accepts offers of another item instead of money.
     accepts_swaps INTEGER NOT NULL DEFAULT 0 CHECK (accepts_swaps IN (0, 1)),
+    -- One of the fixed categories in media.py, and an optional photo file name inside uploads/.
+    category TEXT NOT NULL DEFAULT 'other',
+    photo TEXT,
+    -- Item condition, an optional hidden reserve price and an optional "Buy now" price.
+    item_condition TEXT NOT NULL DEFAULT 'used'
+        CHECK (item_condition IN ('new', 'like_new', 'good', 'used', 'for_parts')),
+    reserve_price REAL CHECK (reserve_price IS NULL OR reserve_price > 0),
+    buy_now_price REAL CHECK (buy_now_price IS NULL OR buy_now_price > 0),
+    -- After a money sale: pending (waiting for hand-over) -> sent (seller) -> received (buyer).
+    deal_status TEXT CHECK (deal_status IS NULL OR deal_status IN ('pending', 'sent', 'received')),
+    views INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -56,7 +67,7 @@ CREATE TABLE IF NOT EXISTS deposits (
 CREATE TABLE IF NOT EXISTS wallet_transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
-    kind TEXT NOT NULL CHECK (kind IN ('top_up', 'deposit_paid', 'deposit_returned')),
+    kind TEXT NOT NULL CHECK (kind IN ('top_up', 'deposit_paid', 'deposit_returned', 'sale_payout')),
     amount REAL NOT NULL CHECK (amount <> 0),
     balance_after REAL NOT NULL CHECK (balance_after >= 0),
     lot_id INTEGER,
@@ -106,3 +117,89 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_swap_one_pending ON swap_offers (lot_id, of
 CREATE UNIQUE INDEX IF NOT EXISTS uq_swap_one_accepted ON swap_offers (lot_id) WHERE status = 'accepted';
 CREATE INDEX IF NOT EXISTS idx_swap_lot_status ON swap_offers (lot_id, status);
 CREATE INDEX IF NOT EXISTS idx_swap_offerer ON swap_offers (offerer_id, id);
+
+-- Favorites: lots a user saved to come back to. One row per user and lot.
+CREATE TABLE IF NOT EXISTS favorites (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    lot_id INTEGER NOT NULL REFERENCES lots(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, lot_id)
+);
+
+-- Seller ratings: the winner of a lot sold for money may rate its seller once (UNIQUE lot_id).
+CREATE TABLE IF NOT EXISTS seller_ratings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lot_id INTEGER NOT NULL UNIQUE REFERENCES lots(id) ON DELETE CASCADE,
+    rater_id INTEGER NOT NULL REFERENCES users(id),
+    seller_id INTEGER NOT NULL REFERENCES users(id),
+    stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+    comment TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_ratings_seller ON seller_ratings (seller_id);
+
+-- Automatic bidding: the most a user is willing to pay. The site bids for them one step at a time.
+CREATE TABLE IF NOT EXISTS auto_bids (
+    lot_id INTEGER NOT NULL REFERENCES lots(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    max_amount REAL NOT NULL CHECK (max_amount > 0),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (lot_id, user_id)
+);
+
+-- Up to five photos per lot; position 0 is the cover (also copied to lots.photo).
+CREATE TABLE IF NOT EXISTS lot_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lot_id INTEGER NOT NULL REFERENCES lots(id) ON DELETE CASCADE,
+    name TEXT NOT NULL UNIQUE,
+    position INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_lot_photos_lot ON lot_photos (lot_id, position);
+
+-- Public questions to the seller and the seller's answers.
+CREATE TABLE IF NOT EXISTS lot_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lot_id INTEGER NOT NULL REFERENCES lots(id) ON DELETE CASCADE,
+    asker_id INTEGER NOT NULL REFERENCES users(id),
+    question TEXT NOT NULL,
+    answer TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_questions_lot ON lot_questions (lot_id, id);
+
+-- Reports about lots for the administrator; one report per user and lot.
+CREATE TABLE IF NOT EXISTS lot_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lot_id INTEGER NOT NULL REFERENCES lots(id) ON DELETE CASCADE,
+    reporter_id INTEGER NOT NULL REFERENCES users(id),
+    reason TEXT NOT NULL CHECK (reason IN ('prohibited', 'fake', 'wrong_category', 'offensive', 'other')),
+    details TEXT,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'dismissed')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (lot_id, reporter_id)
+);
+
+-- "Ending soon" reminders already sent, so each user gets at most one per lot.
+CREATE TABLE IF NOT EXISTS lot_reminders (
+    lot_id INTEGER NOT NULL REFERENCES lots(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (lot_id, user_id)
+);
+
+-- Failed log-ins, used to pause log-in after too many wrong passwords.
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_attempts ON login_attempts (email, created_at);
+
+-- Password reset links. Only a hash of the token is stored; a link works once and for 30 minutes.
+CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0 CHECK (used IN (0, 1))
+);
