@@ -529,21 +529,30 @@ def render_security(user, recovery_codes=None):
 def confirm_identity_or_flash(user, require_password=False, totp_only=False):
     """For changes to the account's protection: the current code (and password) must be right.
 
-    These checks are throttled like logins, so a stolen session cannot be used to guess codes.
+    These checks are throttled like logins, so a stolen session cannot be used to guess the password
+    or codes: a password check counts against the same password limit as the login page, and the
+    code is only checked (and counted as a code attempt) once the password was right.
     """
     database = get_db()
     ip = auth.client_ip()
     if auth.ip_blocked(database, ip):
         flash(IP_LIMIT_MESSAGE, "error")
         return False
+    if require_password:
+        password_attempt = auth.begin_attempt(database, user["email"], ip)  # the password bucket
+        if password_attempt is None:
+            flash(LOCKED_MESSAGE, "error")
+            return False
+        if not check_password_hash(user["password_hash"], request.form.get("password", "")):
+            auth.log_event(database, "security_check_failed", user_id=user["id"], details="password")
+            database.commit()
+            flash("The password is not correct.", "error")
+            return False
+        auth.password_step_succeeded(database, password_attempt)
+        database.commit()
     attempt = auth.begin_attempt(database, user["email"], ip, kind=auth.SECOND_FACTOR)
     if attempt is None:
         flash(LOCKED_MESSAGE, "error")
-        return False
-    if require_password and not check_password_hash(user["password_hash"], request.form.get("password", "")):
-        auth.log_event(database, "security_check_failed", user_id=user["id"], details="password")
-        database.commit()
-        flash("The password is not correct.", "error")
         return False
     code = request.form.get("code", "")
     ok = (twofactor.use_totp_code(database, user["id"], user["totp_secret"], code) if totp_only

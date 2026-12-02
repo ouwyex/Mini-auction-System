@@ -339,6 +339,19 @@ def test_known_device_cookie_does_not_relax_the_second_factor(client):
     assert logged_in_user(client) is None and b"Too many failed attempts" in response.data
 
 
+def test_security_page_password_checks_use_the_password_limit(client):
+    """A stolen session must not give extra password guesses on top of the login page's limit."""
+    add_user()
+    log_in(client)
+    post(client, "/account/2fa/setup")
+    post(client, "/account/2fa/enable", {"password": "wrong-password", "code": code_at(secret_of())})
+    assert run("SELECT kind FROM login_failures") == ("password",)  # counted as a password guess
+    add_failures(auth.ACCOUNT_LIMIT)
+    response = post(client, "/account/2fa/enable", {"password": "password-123", "code": code_at(secret_of())},
+                    ip="198.51.100.2", follow_redirects=True)
+    assert b"Too many failed attempts" in response.data and run("SELECT totp_enabled FROM users")[0] == 0
+
+
 def test_known_devices_still_have_an_account_wide_cap(client):
     add_user()
     log_in(client)
