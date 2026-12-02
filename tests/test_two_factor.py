@@ -260,9 +260,10 @@ def test_lock_message_is_the_same_for_unknown_emails(client):
             log_in(client, email=email, password="wrong-password")
     known = log_in(client, email="alice@example.com", password="x").get_data(as_text=True)
     unknown = log_in(client, email="nobody@example.com", password="x").get_data(as_text=True)
-    # Identical pages apart from the email the form echoes back.
+    # Identical pages apart from the email the form echoes back (and the per-request script nonce).
     assert "Too many failed attempts" in known
-    assert known.replace("alice@example.com", "X") == unknown.replace("nobody@example.com", "X")
+    same = lambda page, email: re.sub(r'nonce="[^"]*"', "", page.replace(email, "X"))
+    assert same(known, "alice@example.com") == same(unknown, "nobody@example.com")
 
 
 def test_many_failures_from_one_ip_get_http_429(client):
@@ -446,7 +447,7 @@ def test_admin_block_ends_sessions_and_reset_2fa(client):
         post(admin, "/admin", {"action": "block", "user_id": str(user_id)})
         assert run("SELECT COUNT(*) FROM user_sessions WHERE user_id = ? AND revoked_at IS NULL", (user_id,))[0] == 0
         log_page = admin.get("/admin").get_data(as_text=True)
-        assert "admin_reset_2fa" in log_page and "admin_block_user" in log_page
+        assert "Admin: 2FA reset" in log_page and "Admin: user blocked" in log_page
     assert run("SELECT COUNT(*) FROM security_events WHERE user_id = ? AND event = 'admin_block_user'",
                (admin_id,))[0] == 1
 
@@ -461,7 +462,7 @@ def test_security_log_records_logins_and_failures(client):
         "SELECT event FROM security_events WHERE email = 'alice@example.com' OR user_id = ? ORDER BY id", (user_id,))]
     assert events == ["login_failed", "login_success"]
     page = client.get("/account/security").get_data(as_text=True)
-    assert "login failed" in page and "login success" in page
+    assert "Failed log-in" in page and "Logged in" in page
 
 
 def test_security_log_cannot_be_forged_and_hides_unknown_input(client):

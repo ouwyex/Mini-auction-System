@@ -7,7 +7,7 @@
 {% set min_next = (lot['current_price'] + lot['bid_step']) if has_bids else lot['start_price'] %}
 {% set is_user = current_user and current_user['role'] == 'user' %}
 {% set is_seller = current_user and lot['seller_id'] == current_user['id'] %}
-{% set seller_name = (lot['seller_first'] ~ ' ' ~ (lot['seller_last'] or '')).strip() if lot['seller_first'] else (lot['seller_email']|mask_email) %}
+{% set seller_name = public_name(lot['seller_first'], lot['seller_last'], lot['seller_email']) %}
 {% set is_admin = viewer_role == 'admin' %}
 {% set is_winner = current_user and winner_id == current_user['id'] %}
 
@@ -37,7 +37,7 @@
       <h1>{{ lot['title'] }}</h1>
       <div class="seller-row">
         <span class="avatar avatar-sm" style="--hue: {{ avatar_hue(lot['seller_id']) }}">{{ initials(lot['seller_first'], lot['seller_last'], lot['seller_email']) }}</span>
-        <span><span class="muted">{{ _("Sold by") }}</span> <a class="seller-link" href="{{ url_for('seller_page', user_id=lot['seller_id']) }}"><strong>{{ seller_name }}</strong></a></span>
+        <span><span class="muted">{{ _("Sold by") }}</span> <a class="seller-link" href="{{ url_for('seller_page', user_id=lot['seller_id']) }}"><strong>{{ seller_name }}</strong></a>{% if is_admin %} <span class="muted">({{ lot['seller_email'] }})</span>{% endif %}</span>
         {% if seller_stats['average'] %}<span class="rating-inline"><span class="stars" aria-hidden="true">{{ seller_stats['average']|stars }}</span>{{ seller_stats['average'] }} ({{ seller_stats['count'] }})</span>
         {% else %}<span class="muted small">{{ _("No reviews yet") }}</span>{% endif %}
       </div>
