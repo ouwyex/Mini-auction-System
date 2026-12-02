@@ -1,3 +1,4 @@
 {% extends "base.html" %}
-{% block title %}Not found | Mini Auction{% endblock %}
-{% block content %}<h1>Lot not found</h1><p>That lot does not exist.</p>{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ _("Not found | Mini Auction") }}{% endblock %}
+{% block content %}<div class="empty-state empty-page">{{ icon('search', 32) }}<p class="error-code">404</p><h1>{{ _("Lot not found") }}</h1><p>{{ _("That lot does not exist or was removed by its seller.") }}</p><a class="button" href="{{ url_for('home') }}">{{ _("Back to all lots") }}</a></div>{% endblock %}

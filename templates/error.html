@@ -1,3 +1,4 @@
 {% extends "base.html" %}
-{% block title %}{{ code }} | Mini Auction{% endblock %}
-{% block content %}<h1>{{ code }}</h1><p>{{ message }}</p>{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ code }} {{ _("| Mini Auction") }}{% endblock %}
+{% block content %}<div class="empty-state empty-page">{{ icon('lock' if code == 403 else 'info', 32) }}<p class="error-code">{{ code }}</p><h1>{{ message|tr }}</h1><a class="button" href="{{ url_for('home') }}">{{ _("Back to all lots") }}</a></div>{% endblock %}

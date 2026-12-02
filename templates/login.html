@@ -1,9 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Log in | Mini Auction{% endblock %}
-{% block content %}<div class="page-heading"><div><p class="eyebrow">Welcome back</p><h1>Log in</h1><p>Your next great find might be just a bid away.</p></div></div>
-<form method="post" class="form">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <label>Email <input type="email" name="email" required autocomplete="email" value="{{ request.form.get('email', '') }}"></label>
-  <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
-  <button type="submit">Log in</button>
-</form>{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ _("Log in | Mini Auction") }}{% endblock %}
+{% block content %}
+<div class="auth">
+  <form method="post" class="auth-card form-stack">
+    <span class="brand-mark brand-mark-lg" aria-hidden="true">{{ icon('gavel', 22) }}</span>
+    <h1>{{ _("Welcome back") }}</h1>
+    <p class="muted">{{ _("Log in to bid, sell and track your auctions.") }}</p>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>{{ _("Email") }}</span><input type="email" name="email" required autocomplete="email" value="{{ request.form.get('email', '') }}"></label>
+    <label class="field"><span class="label-row">{{ _("Password") }} <a href="{{ url_for('forgot_password') }}">{{ _("Forgot password?") }}</a></span><input type="password" name="password" required autocomplete="current-password"></label>
+    <button type="submit" class="button button-block button-lg">{{ _("Log in") }}</button>
+    <p class="auth-switch">{{ _("New here?") }} <a href="{{ url_for('register') }}">{{ _("Create an account") }}</a></p>
+  </form>
+</div>
+{% endblock %}
