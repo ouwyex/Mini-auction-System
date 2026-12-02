@@ -40,6 +40,10 @@ import os, sys
 
 os.environ["SECRET_KEY"] = "paste-a-long-random-string-here"   # python -c "import secrets; print(secrets.token_hex(32))"
 os.environ["BEHIND_PROXY"] = "1"                               # https links and secure cookies
+os.environ["SESSION_COOKIE_SECURE"] = "1"                      # session cookie only over HTTPS (+ HSTS)
+# Encrypts the 2FA secrets. Generate once and never change it, or every user's 2FA must be reset:
+# python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+os.environ["TOTP_ENCRYPTION_KEY"] = "paste-the-generated-key-here"
 
 # Optional: real e-mail for password reset (for example Gmail with an app password).
 # os.environ["MAIL_SERVER"] = "smtp.gmail.com"
@@ -57,8 +61,12 @@ from wsgi import application
    `/home/USERNAME/Mini-auction-System/static`.
 4. Press the green **Reload** button and open `https://USERNAME.pythonanywhere.com`.
 
-Never put the secret key or a mail password in the repository: they live only in the WSGI file on the
-server.
+Never put the secret key, the 2FA encryption key or a mail password in the repository: they live
+only in the WSGI file on the server. Keep a private copy of `TOTP_ENCRYPTION_KEY`: without it the
+stored 2FA secrets cannot be read.
+
+The demo admin (`admin@example.com`) must turn on two-factor authentication on the Security page
+before the admin page opens, so have an authenticator app ready for the first log-in.
 
 ## 4. Updating the site later
 
