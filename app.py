@@ -464,8 +464,8 @@ def login_two_factor():
         if user is None or user["is_blocked"] or not user["totp_enabled"]:
             session.clear()
             return redirect(url_for("login"))
-        # No known-device exemption here: guessing the second factor is limited the same way everywhere.
-        attempt = auth.begin_attempt(database, user["email"], ip)
+        # No known-device exemption for codes; their own account-wide cap ignores password failures.
+        attempt = auth.begin_attempt(database, user["email"], ip, kind=auth.SECOND_FACTOR)
         if attempt is None:
             auth.log_event(database, "2fa_throttled", user_id=user_id)
             database.commit()
@@ -536,7 +536,7 @@ def confirm_identity_or_flash(user, require_password=False, totp_only=False):
     if auth.ip_blocked(database, ip):
         flash(IP_LIMIT_MESSAGE, "error")
         return False
-    attempt = auth.begin_attempt(database, user["email"], ip)
+    attempt = auth.begin_attempt(database, user["email"], ip, kind=auth.SECOND_FACTOR)
     if attempt is None:
         flash(LOCKED_MESSAGE, "error")
         return False

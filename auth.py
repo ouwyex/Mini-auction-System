@@ -37,6 +37,11 @@ KNOWN_DEVICE_COOKIE = "known_device"
 KNOWN_DEVICE_MAX_AGE = timedelta(days=180)
 KNOWN_DEVICE_MAX_ACCOUNTS = 5
 KNOWN_DEVICE_ACCOUNT_LIMIT = 100
+# Account-wide cap for 2FA codes. Only second-factor attempts count here, so wrong passwords sent
+# by an attacker cannot use up the allowance of the owner who has already proven the password.
+SECOND_FACTOR_ACCOUNT_LIMIT = 30
+PASSWORD = "password"
+SECOND_FACTOR = "second_factor"
 # Sessions end after this much inactivity, and in any case after the absolute lifetime.
 SESSION_IDLE_TIMEOUT = timedelta(hours=12)
 SESSION_MAX_AGE = timedelta(days=7)
@@ -66,7 +71,7 @@ def ip_blocked(database, ip):
     return count >= IP_LIMIT
 
 
-def _email_blocked(database, email, ip, known_device):
+def _email_blocked(database, email, ip, known_device, kind):
     pair = database.execute(
         "SELECT COUNT(*) FROM login_failures WHERE email = ? AND ip = ? AND created_at > ?",
         (email, ip, (now() - WINDOW).isoformat()),
@@ -74,33 +79,42 @@ def _email_blocked(database, email, ip, known_device):
     if pair >= PAIR_LIMIT:
         return True
     since = (now() - ACCOUNT_WINDOW).isoformat()
+    if kind == SECOND_FACTOR:
+        codes = database.execute(
+            "SELECT COUNT(*) FROM login_failures WHERE email = ? AND kind = ? AND created_at > ?",
+            (email, SECOND_FACTOR, since),
+        ).fetchone()[0]
+        return codes >= SECOND_FACTOR_ACCOUNT_LIMIT
     if known_device:
         # Known devices have their own, higher cap instead of no limit at all, in case a cookie is stolen.
         known = database.execute(
-            "SELECT COUNT(*) FROM login_failures WHERE email = ? AND known_device = 1 AND created_at > ?",
-            (email, since),
+            "SELECT COUNT(*) FROM login_failures WHERE email = ? AND kind = ? AND known_device = 1 AND created_at > ?",
+            (email, PASSWORD, since),
         ).fetchone()[0]
         return known >= KNOWN_DEVICE_ACCOUNT_LIMIT
     total = database.execute(
-        "SELECT COUNT(*) FROM login_failures WHERE email = ? AND created_at > ?", (email, since)
+        "SELECT COUNT(*) FROM login_failures WHERE email = ? AND kind = ? AND created_at > ?", (email, PASSWORD, since)
     ).fetchone()[0]
     return total >= ACCOUNT_LIMIT
 
 
-def begin_attempt(database, email, ip, known_device=False):
+def begin_attempt(database, email, ip, known_device=False, kind=PASSWORD):
     """Atomically check the limits and count this attempt.
+
+    The per email+IP limit counts every kind of attempt; the account-wide limits count password
+    and second-factor attempts separately.
 
     Returns the id of the attempt row (pass it to attempt_succeeded), or None when the email is
     locked for this IP. Commits, so the attempt stays counted even if the request dies later.
     """
     database.execute("BEGIN IMMEDIATE")
     try:
-        if _email_blocked(database, email, ip, known_device):
+        if _email_blocked(database, email, ip, known_device, kind):
             database.rollback()
             return None
         attempt_id = database.execute(
-            "INSERT INTO login_failures (email, ip, known_device, created_at) VALUES (?, ?, ?, ?)",
-            (email, ip, 1 if known_device else 0, now().isoformat()),
+            "INSERT INTO login_failures (email, ip, known_device, kind, created_at) VALUES (?, ?, ?, ?, ?)",
+            (email, ip, 1 if known_device else 0, kind, now().isoformat()),
         ).lastrowid
         # Keep the table small: rows older than a day no longer affect any limit.
         database.execute("DELETE FROM login_failures WHERE created_at < ?", ((now() - timedelta(days=1)).isoformat(),))

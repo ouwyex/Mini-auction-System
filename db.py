@@ -19,6 +19,7 @@ LATER_USER_COLUMNS = {
 # Same idea for login_failures (known-device flag added after the table was first created).
 LATER_LOGIN_FAILURE_COLUMNS = {
     "known_device": "INTEGER NOT NULL DEFAULT 0 CHECK (known_device IN (0, 1))",
+    "kind": "TEXT NOT NULL DEFAULT 'password' CHECK (kind IN ('password', 'second_factor'))",
 }
 # Same idea for the lots table (item swaps).
 LATER_LOT_COLUMNS = {

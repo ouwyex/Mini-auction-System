@@ -17,6 +17,23 @@ from app import app as flask_app
 CODE_RE = r"<code>([A-Z0-9]{5}-[A-Z0-9]{5})</code>"
 
 
+class FrozenClock:
+    """TOTP time frozen in the middle of a 30-second step, so codes never expire mid-test."""
+
+    def __init__(self):
+        self.now = (int(time.time()) // 30) * 30 + 15
+
+    def time(self):
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def frozen_totp_clock(monkeypatch):
+    clock = FrozenClock()
+    monkeypatch.setattr(twofactor, "time", clock)
+    return clock
+
+
 @pytest.fixture
 def client(tmp_path):
     database_path = tmp_path / "test-auction.db"
@@ -72,7 +89,7 @@ def secret_of(email="alice@example.com"):
 
 def code_at(secret, offset_steps=0):
     totp = pyotp.TOTP(secret)
-    return totp.at(time.time() + offset_steps * totp.interval)
+    return totp.at(twofactor.time.time() + offset_steps * totp.interval)
 
 
 def wrong_code(secret):
@@ -281,12 +298,12 @@ def test_known_device_is_not_locked_out_by_a_distributed_attack(client):
     assert logged_in_user(client) is not None
 
 
-def add_failures(count, known_device=0, email="alice@example.com"):
+def add_failures(count, known_device=0, email="alice@example.com", kind="password"):
     stamp = datetime.now(timezone.utc).isoformat()
     with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
         connection.executemany(
-            "INSERT INTO login_failures (email, ip, known_device, created_at) VALUES (?, ?, ?, ?)",
-            [(email, f"203.0.113.{n % 250}", known_device, stamp) for n in range(count)])
+            "INSERT INTO login_failures (email, ip, known_device, kind, created_at) VALUES (?, ?, ?, ?, ?)",
+            [(email, f"203.0.113.{n % 250}", known_device, kind, stamp) for n in range(count)])
 
 
 def test_log_out_other_sessions_cancels_known_device_cookies(client):
@@ -298,14 +315,26 @@ def test_log_out_other_sessions_cancels_known_device_cookies(client):
     assert b"Too many failed attempts" in log_in(client, ip="198.51.100.2").data
 
 
-def test_known_device_cookie_does_not_relax_the_second_factor(client):
+def test_password_failures_do_not_use_up_the_owners_2fa_allowance(client):
     add_user()
     secret, _ = enable_2fa(client)
     log_in(client)
     post(client, "/login/2fa", {"code": code_at(secret)})  # full login: a fresh known-device cookie
     post(client, "/logout")
-    add_failures(auth.ACCOUNT_LIMIT)
-    assert log_in(client, ip="198.51.100.2").headers["Location"] == "/login/2fa"  # password step: exempt
+    add_failures(auth.ACCOUNT_LIMIT)  # an attacker's wrong passwords from many IPs
+    assert log_in(client, ip="198.51.100.2").headers["Location"] == "/login/2fa"
+    post(client, "/login/2fa", {"code": code_at(secret, 1)}, ip="198.51.100.2")
+    assert logged_in_user(client) is not None
+
+
+def test_known_device_cookie_does_not_relax_the_second_factor(client):
+    add_user()
+    secret, _ = enable_2fa(client)
+    log_in(client)
+    post(client, "/login/2fa", {"code": code_at(secret)})
+    post(client, "/logout")
+    add_failures(auth.SECOND_FACTOR_ACCOUNT_LIMIT, kind="second_factor")  # someone who knows the password
+    assert log_in(client, ip="198.51.100.2").headers["Location"] == "/login/2fa"
     response = post(client, "/login/2fa", {"code": code_at(secret, 1)}, ip="198.51.100.2", follow_redirects=True)
     assert logged_in_user(client) is None and b"Too many failed attempts" in response.data
 

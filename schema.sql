@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS login_failures (
     ip TEXT NOT NULL,
     -- 1 when the attempt came from a browser with a valid known-device cookie for this email.
     known_device INTEGER NOT NULL DEFAULT 0 CHECK (known_device IN (0, 1)),
+    -- 'password' or 'second_factor' (2FA code, or confirming a change on the Security page).
+    kind TEXT NOT NULL DEFAULT 'password' CHECK (kind IN ('password', 'second_factor')),
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_login_failures_email ON login_failures (email, ip, created_at);
