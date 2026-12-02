@@ -142,6 +142,11 @@ def login_required(view):
     return wrapped
 
 
+def admin_powers_allowed(user):
+    """Admin rights need the admin role and, when required, 2FA. Every admin-only feature uses this check."""
+    return bool(user) and user["role"] == "admin" and (not app.config["REQUIRE_ADMIN_2FA"] or user["totp_enabled"])
+
+
 def admin_required(view):
     @wraps(view)
     @login_required
@@ -149,7 +154,7 @@ def admin_required(view):
         user = get_db().execute("SELECT role, totp_enabled FROM users WHERE id = ?", (session["user_id"],)).fetchone()
         if not user or user["role"] != "admin":
             abort(403, description="Administrator access is required.")
-        if app.config["REQUIRE_ADMIN_2FA"] and not user["totp_enabled"]:
+        if not admin_powers_allowed(user):
             # An admin account can block users and delete lots, so a password alone is not enough.
             flash("Administrators must turn on two-factor authentication before using the admin page.", "error")
             return redirect(url_for("account_security"))
@@ -692,8 +697,9 @@ def lot_detail(lot_id):
         full_email_ids |= {lot["seller_id"], deal_partner_id}
     involved = [lot["seller_id"], winner_id] + [bid["bidder_id"] for bid in bids]
     involved += [offer["offerer_id"] for offer in offers or []] + ([swap["offerer_id"]] if swap else [])
-    if viewer and database.execute("SELECT 1 FROM users WHERE id = ? AND role = 'admin'", (viewer,)).fetchone():
-        full_email_ids |= set(involved)
+    if viewer and admin_powers_allowed(
+            database.execute("SELECT role, totp_enabled FROM users WHERE id = ?", (viewer,)).fetchone()):
+        full_email_ids |= set(involved)  # same gate as the admin page: an admin without 2FA sees no more than anyone
     people = people_on_lot(database, involved, full_email_ids)
     deposit = None
     if viewer:

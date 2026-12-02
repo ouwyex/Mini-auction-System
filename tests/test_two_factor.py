@@ -360,6 +360,21 @@ def test_bid_history_shows_names_not_emails(client):
     assert "bob@example.com" not in page and "seller@example.com" not in page
 
 
+def test_admin_without_2fa_sees_no_full_emails(client):
+    seller = add_user("seller@example.com")
+    closes = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    with sqlite3.connect(flask_app.config["DATABASE"]) as connection:
+        lot = connection.execute(
+            "INSERT INTO lots (seller_id, title, description, start_price, bid_step, current_price, closes_at) "
+            "VALUES (?, 'Lamp', 'A lamp', 10, 1, 10, ?)", (seller, closes)).lastrowid
+    add_user("admin@example.com", role="admin")
+    log_in(client, "admin@example.com")
+    assert b"seller@example.com" not in client.get(f"/lots/{lot}").data
+    post(client, "/account/2fa/setup")
+    post(client, "/account/2fa/enable", {"code": code_at(secret_of("admin@example.com"))})
+    assert b"seller@example.com" in client.get(f"/lots/{lot}").data
+
+
 def test_security_headers_and_cookie_settings(client):
     response = client.get("/")
     assert response.headers["X-Frame-Options"] == "DENY"
