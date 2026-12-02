@@ -109,7 +109,7 @@ def seed(database_path=DATABASE):
         social.toggle_favorite(connection, ids[user], lot_ids[lot_index])
     connection.commit()
     connection.close()
-    print("Seeded 1 admin, 4 users (250 000 ₸ wallet top-up each), 6 lots, 4 bids, 1 sale with a review, "
+    print("Seeded 1 admin, 4 users (250 000 KZT wallet top-up each), 6 lots, 4 bids, 1 sale with a review, "
           "favorites and 1 swap offer.")
     print("Demo passwords: admin-demo and user-demo.")
 

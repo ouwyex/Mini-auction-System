@@ -27,6 +27,9 @@ erDiagram
     users ||--o{ lot_reports : reports
     lots  ||--o{ lot_reminders : reminds
     users ||--o{ password_resets : requests
+    users ||--o{ recovery_codes : "keeps (2FA)"
+    users ||--o{ user_sessions : "is logged in by"
+    users ||--o{ security_events : "is logged in"
 
     users {
         int id PK
@@ -103,6 +106,21 @@ Tables not drawn with all columns: `notifications`, `favorites (user_id, lot_id)
 `lot_questions`, `lot_reports (UNIQUE lot_id, reporter_id)`, `lot_reminders`, `login_attempts`,
 `password_resets (token_hash, user_id, expires_at, used)`.
 
+### Security tables (two-factor authentication and log-in protection)
+
+- `users` also has `totp_secret` (the 2FA secret, encrypted with `TOTP_ENCRYPTION_KEY`), `totp_enabled`,
+  `totp_last_step` (last accepted 30-second step, so a code cannot be used twice) and `security_epoch`
+  (raised on every security change; it cancels "known device" cookies).
+- `recovery_codes (user_id, code_hash, used_at)`: ten single-use 2FA recovery codes per user; only SHA-256
+  hashes are stored, `UNIQUE (user_id, code_hash)`.
+- `login_failures (email, ip, known_device, kind, created_at)`: log-in and 2FA attempts used for the limits
+  in `auth.py` (per IP, per email and IP, per email; `kind` is `password` or `second_factor`). It replaces
+  `login_attempts`, which the application no longer uses.
+- `user_sessions (token_hash UNIQUE, user_id, ip, user_agent, created_at, last_seen, revoked_at)`: server-side
+  sessions; the cookie holds a random token and only its hash is stored, so logging out really ends a session.
+- `security_events (user_id, email, event, ip, details, created_at)`: the security log (log-ins, failures,
+  2FA changes, password changes, admin actions).
+
 ## Rules the database enforces
 
 - `UNIQUE (lot_id, user_id)` on `deposits`: one deposit per user and lot.
@@ -110,3 +128,7 @@ Tables not drawn with all columns: `notifications`, `favorites (user_id, lot_id)
 - `UNIQUE lot_id` on `seller_ratings`: a lot is rated at most once.
 - Partial unique indexes on `swap_offers`: one pending offer per user and lot, at most one accepted offer per lot.
 - Every balance change writes one `wallet_transactions` row, so `balance = SUM(amount)`; the admin page checks this.
+- `UNIQUE token_hash` on `user_sessions` and `UNIQUE (user_id, code_hash)` on `recovery_codes`; `CHECK` constraints keep
+  `totp_enabled`, `login_failures.known_device` and `login_failures.kind` to their allowed values.
+- `ON DELETE CASCADE` removes a user's recovery codes and sessions with the user; `security_events` keeps the row
+  (`ON DELETE SET NULL`), so the log survives.
