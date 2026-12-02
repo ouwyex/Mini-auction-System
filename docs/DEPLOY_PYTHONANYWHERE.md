@@ -44,6 +44,11 @@ os.environ["SESSION_COOKIE_SECURE"] = "1"                      # session cookie 
 # Encrypts the 2FA secrets. Generate once and never change it, or every user's 2FA must be reset:
 # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 os.environ["TOTP_ENCRYPTION_KEY"] = "paste-the-generated-key-here"
+# The site's own address. Password reset links are built from it, never from the request's Host
+# header (which a visitor can fake). Without it no reset e-mail is sent on the server.
+os.environ["SITE_URL"] = "https://USERNAME.pythonanywhere.com"
+# Optional extra check: refuse requests for any other host name.
+os.environ["TRUSTED_HOSTS"] = "USERNAME.pythonanywhere.com"
 
 # Optional: real e-mail for password reset (for example Gmail with an app password).
 # os.environ["MAIL_SERVER"] = "smtp.gmail.com"
@@ -83,6 +88,8 @@ are not in Git, so updates keep every user, lot and bid.
 - Users, lots, bids, wallets and photos are stored on the server and stay after a reload.
 - Auctions close on the next page visit after their closing time, so no scheduled task is needed.
 - Money is still play money: there is no payment provider, and the footer says so.
+- If reset links never arrive and the error log says "Password reset not sent: set SITE_URL", the
+  `SITE_URL` line is missing or misspelled in the WSGI file.
 - Without `MAIL_SERVER` the reset link is written to the **error log** (Web tab → Log files), not
   e-mailed. Free accounts can only reach an allowlist of outside sites; if Gmail SMTP is refused,
   keep the log option.
