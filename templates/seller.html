@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import card with context %}
+{% block title %}{{ public_name(seller['first_name'], seller['last_name'], seller['email']) }} {{ _("| Mini Auction") }}{% endblock %}
+{% block content %}
+{% set name = public_name(seller['first_name'], seller['last_name'], seller['email']) %}
+<section class="profile-hero" style="--hue: {{ avatar_hue(seller['id']) }}">
+  <div class="profile-cover" aria-hidden="true">
+    <svg viewBox="0 0 1200 220" preserveAspectRatio="xMidYMid slice"><defs><pattern id="paddles" width="64" height="64" patternUnits="userSpaceOnUse" patternTransform="rotate(-18)"><circle cx="16" cy="16" r="9" /><rect x="14" y="25" width="4" height="16" rx="2" /></pattern></defs><rect width="1200" height="220" fill="url(#paddles)" /></svg>
+  </div>
+  <div class="profile-identity">
+    <span class="avatar avatar-xl">{{ initials(seller['first_name'], seller['last_name'], seller['email']) }}</span>
+    <div class="profile-name">
+      <h1>{{ name }}</h1>
+      <p class="rating-inline">{% if stats['average'] %}<span class="stars" aria-hidden="true">{{ stats['average']|stars }}</span><strong>{{ stats['average'] }}</strong> {{ plural(stats['count'], "from {n} review", "from {n} reviews") }}{% else %}<span class="muted">{{ _("No reviews yet") }}</span>{% endif %}</p>
+      <div class="badges">
+        <span class="badge">{{ icon('calendar', 13) }}{{ _("Member since {when}", when=seller['created_at']|date) }}</span>
+        <span class="badge badge-win">{{ icon('check', 13) }}{{ _("{n} sold", n=stats['sold']) }}</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="browse">
+  <div class="browse-head"><div><h2>{{ _("Live lots") }}</h2><p class="muted">{{ plural(lots|length, "{n} lot", "{n} lots") }}</p></div></div>
+  {% if lots %}
+  <div class="cards">{% for lot in lots %}{{ card(lot, saved=lot['id'] in favorites, show_heart=current_user and current_user['role'] == 'user' and current_user['id'] != seller['id']) }}{% endfor %}</div>
+  {% else %}<div class="empty-inline">{{ _("{name} has nothing live right now.", name=name) }}</div>{% endif %}
+</section>
+
+<section class="panel reviews-panel">
+  <div class="panel-head"><h2 class="panel-title">{{ _("Reviews") }}</h2></div>
+  {% if reviews %}
+  <ul class="review-list">{% for review in reviews %}
+    <li>
+      <span class="avatar avatar-sm" style="--hue: {{ avatar_hue(review['rater_id']) }}">{{ initials(review['first_name'], review['last_name'], review['email']) }}</span>
+      <div class="review">
+        <div class="review-top"><strong>{{ public_name(review['first_name'], review['last_name'], review['email']) }}</strong><span class="stars" aria-label="{{ _('{n} out of 5', n=review['stars']) }}">{{ review['stars']|stars }}</span></div>
+        {% if review['comment'] %}<p>{{ review['comment'] }}</p>{% endif %}
+        <small class="muted">{{ _('Bought <a href="{link}">{lot}</a>, {when}', link=url_for('lot_detail', lot_id=review['lot_id']), lot=review['lot_title'], when=review['created_at']|date) }}</small>
+      </div>
+    </li>{% endfor %}</ul>
+  {% else %}<div class="empty-inline">{{ _("Reviews appear after buyers win this seller's lots.") }}</div>{% endif %}
+</section>
+{% endblock %}

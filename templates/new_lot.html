@@ -1,13 +1,52 @@
 {% extends "base.html" %}
-{% block title %}{% if editing %}Edit lot{% else %}Create a lot{% endif %} | Mini Auction{% endblock %}
-{% block content %}<div class="page-heading"><div><p class="eyebrow">Share something special</p><h1>{% if editing %}Edit your lot{% else %}Create a lot{% endif %}</h1><p>Add the details, set your starting price, and let the bidding begin.</p></div></div>
-<form method="post" class="form">
+{% from "_icons.html" import icon %}
+{% block title %}{% if editing %}{{ _("Edit lot") }}{% else %}{{ _("Create a lot") }}{% endif %} {{ _("| Mini Auction") }}{% endblock %}
+{% block content %}
+<div class="narrow">
+<a class="back-link" href="{{ url_for('my_lots') if editing else url_for('home') }}">{{ icon('chevron', 16) }}{{ _('My lots') if editing else _('All lots') }}</a>
+<header class="page-head"><div><h1>{% if editing %}{{ _("Edit your lot") }}{% else %}{{ _("Create a lot") }}{% endif %}</h1><p class="muted">{{ _("Add the details, set your starting price, and let the bidding begin.") }}</p></div></header>
+<form method="post" class="panel form-stack" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <label>Lot title <input name="title" required maxlength="120" value="{{ lot['title'] if lot else '' }}" placeholder="Give your item a memorable name"></label>
-  <label>Description <textarea name="description" required rows="5" placeholder="Tell bidders what makes it special">{{ lot['description'] if lot else '' }}</textarea></label>
-  <label>Starting price <input type="number" name="start_price" min="0.01" step="0.01" required value="{{ lot['start_price'] if lot else '' }}"></label>
-  <label>Minimum bid increment <input type="number" name="bid_step" min="0.01" step="0.01" required value="{{ lot['bid_step'] if lot else '' }}"></label>
-  <label>Closing time (UTC) <input type="datetime-local" name="closes_at" required value="{{ lot['closes_at'][:16] if lot else '' }}"></label>
-  <label class="check"><input type="checkbox" name="accepts_swaps" value="1" {{ 'checked' if lot and lot['accepts_swaps'] }}><span>Accept item swaps. Other users can offer one of their own items instead of money, and you choose which offer to accept. Accepting an offer closes the auction.</span></label>
-  <button type="submit">{{ 'Save changes' if editing else 'Publish lot' }}</button>
-</form>{% endblock %}
+  <h2 class="panel-title">{{ _("What are you selling?") }}</h2>
+  <label class="field"><span>{{ _("Lot title") }}</span><input name="title" required maxlength="120" value="{{ lot['title'] if lot else '' }}" placeholder="{{ _("Give your item a clear, memorable name") }}"></label>
+  <label class="field"><span>{{ _("Description") }}</span><textarea name="description" required rows="5" placeholder="{{ _("Condition, age, what is included") }}">{{ lot['description'] if lot else '' }}</textarea></label>
+  <label class="field"><span>{{ _("Category") }}</span>
+    <select name="category" required>
+      {% for code, label in categories.items() %}<option value="{{ code }}" {{ 'selected' if (lot and lot['category'] == code) or (not lot and code == request.form.get('category', 'other')) }}>{{ _(label) }}</option>{% endfor %}
+    </select>
+  </label>
+  <label class="field"><span>{{ _("Condition") }}</span>
+    <select name="item_condition">
+      {% for code, label in conditions.items() %}<option value="{{ code }}" {{ 'selected' if (lot and lot['item_condition'] == code) or (not lot and code == request.form.get('item_condition', 'used')) }}>{{ _(label) }}</option>{% endfor %}
+    </select>
+  </label>
+  <div class="field">
+    <span>{{ _("Photos (up to {n}, the first one is the cover)", n=max_photos) }}</span>
+    {% if photos %}
+    <ul class="photo-manage">{% for photo in photos %}
+      <li><img src="{{ url_for('uploaded_photo', name=photo['name']) }}" alt="">{% if loop.first %}<span class="badge">{{ _("Cover") }}</span>{% endif %}
+        <label class="check-line"><input type="checkbox" name="remove_photos" value="{{ photo['id'] }}"> {{ _("Remove") }}</label></li>
+    {% endfor %}</ul>
+    {% endif %}
+    <label class="dropzone" data-photo-drop>
+      <input type="file" name="photos" multiple accept="image/jpeg,image/png,image/gif,image/webp" data-photo-input>
+      <span class="dropzone-previews" data-photo-previews></span>
+      <span class="dropzone-text">{{ icon('plus', 18) }}<strong>{{ _('Add more photos') if photos else _('Add photos') }}</strong><small>{{ _("JPEG, PNG, GIF or WebP, up to 3 MB each") }}</small></span>
+    </label>
+  </div>
+  <h2 class="panel-title">{{ _("Price and timing") }}</h2>
+  <div class="field-row">
+    <label class="field"><span>{{ _("Starting price") }}</span><input type="number" name="start_price" min="0.01" step="0.01" required inputmode="decimal" value="{{ lot['start_price'] if lot else '' }}" placeholder="0.00"></label>
+    <label class="field"><span>{{ _("Minimum bid increment") }}</span><input type="number" name="bid_step" min="0.01" step="0.01" required inputmode="decimal" value="{{ lot['bid_step'] if lot else '' }}" placeholder="1.00"></label>
+  </div>
+  <div class="field-row">
+    <label class="field"><span>{{ _("Reserve price (optional, hidden)") }}</span><input type="number" name="reserve_price" min="0.01" step="0.01" inputmode="decimal" value="{{ lot['reserve_price'] if lot and lot['reserve_price'] else '' }}" placeholder="{{ _("No reserve") }}"><small class="field-hint">{{ _("The lot is not sold if bidding ends below this price.") }}</small></label>
+    <label class="field"><span>{{ _("Buy now price (optional)") }}</span><input type="number" name="buy_now_price" min="0.01" step="0.01" inputmode="decimal" value="{{ lot['buy_now_price'] if lot and lot['buy_now_price'] else '' }}" placeholder="{{ _("No Buy now") }}"><small class="field-hint">{{ _("Anyone can buy instantly at this price until a bid reaches it.") }}</small></label>
+  </div>
+  <label class="field"><span>{{ _("Closing time (UTC)") }}</span><input type="datetime-local" name="closes_at" required value="{{ lot['closes_at'][:16] if lot else '' }}"></label>
+  <label class="switch switch-block"><input type="checkbox" name="accepts_swaps" value="1" {{ 'checked' if lot and lot['accepts_swaps'] }}><span class="switch-track" aria-hidden="true"></span>
+    <span><strong>{{ _("Accept item swaps") }}</strong><small>{{ _("Other users can offer one of their own items instead of money, and you choose which offer to accept. Accepting an offer closes the auction.") }}</small></span></label>
+  <div class="form-foot"><button type="submit" class="button button-lg">{{ _('Save changes') if editing else _('Publish lot') }}</button></div>
+</form>
+</div>
+{% endblock %}

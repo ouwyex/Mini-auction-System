@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import thumb with context %}
+{% block title %}{{ _("Profile | Mini Auction") }}{% endblock %}
+{% block content %}
+{% set full_name = ((me['first_name'] or '') ~ ' ' ~ (me['last_name'] or '')).strip() %}
+{% set is_user = me['role'] == 'user' %}
+{% set status_names = {'active': 'Live', 'closed': 'Closed', 'unsold': 'Unsold'} %}
+
+<section class="profile-hero" style="--hue: {{ avatar_hue(me['id']) }}">
+  <div class="profile-cover" aria-hidden="true">
+    <svg viewBox="0 0 1200 220" preserveAspectRatio="xMidYMid slice">
+      <defs><pattern id="paddles" width="64" height="64" patternUnits="userSpaceOnUse" patternTransform="rotate(-18)">
+        <circle cx="16" cy="16" r="9" /><rect x="14" y="25" width="4" height="16" rx="2" />
+      </pattern></defs>
+      <rect width="1200" height="220" fill="url(#paddles)" />
+    </svg>
+  </div>
+  <div class="profile-identity">
+    <span class="avatar avatar-xl">{{ initials(me['first_name'], me['last_name'], me['email']) }}</span>
+    <div class="profile-name">
+      <h1>{{ full_name or me['email'] }}</h1>
+      <p class="muted">{{ me['email'] }}</p>
+      <div class="badges">
+        <span class="badge badge-soft">{{ icon('shield' if not is_user else 'user', 13) }}{{ _('Administrator') if not is_user else _('Member') }}</span>
+        <span class="badge">{{ icon('calendar', 13) }}{{ _("Joined {when}", when=me['created_at']|date) }}</span>
+        {% if stats['won'] %}<span class="badge badge-win">{{ icon('trophy', 13) }}{{ _("{n} won", n=stats['won']) }}</span>{% endif %}
+        {% if is_user %}<span class="badge badge-star">{{ icon('star', 13) }}{% if rating['average'] %}{{ _("{avg} seller rating ({n})", avg=rating['average'], n=rating['count']) }}{% else %}{{ _("No reviews yet") }}{% endif %}</span>{% endif %}
+      </div>
+    </div>
+    <div class="profile-cta">
+      {% if is_user %}
+        <a class="button" href="{{ url_for('create_lot') }}">{{ icon('plus', 16) }}{{ _("List an item") }}</a>
+        <a class="button button-ghost" href="{{ url_for('seller_page', user_id=me['id']) }}">{{ icon('user', 16) }}{{ _("Public page") }}</a>
+        <a class="button button-ghost" href="#settings">{{ icon('edit', 16) }}{{ _("Edit profile") }}</a>
+      {% else %}
+        <a class="button" href="{{ url_for('admin') }}">{{ icon('shield', 16) }}{{ _("Open admin") }}</a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<div class="profile-layout">
+  <div class="profile-main">
+    <section class="stat-strip stat-strip-5" aria-label="{{ _("Your activity") }}">
+      <a class="stat" href="{{ url_for('my_lots') }}"><span class="stat-value">{{ stats['lots'] }}</span><span class="stat-label">{{ _("Lots listed") }}</span><span class="stat-sub">{{ _("{live} live, {sold} sold", live=stats['active_lots'], sold=stats['sold']) }}</span></a>
+      <a class="stat" href="{{ url_for('my_bids') }}"><span class="stat-value">{{ stats['bids'] }}</span><span class="stat-label">{{ _("Bids placed") }}</span><span class="stat-sub">{{ plural(stats['bid_lots'], "on {n} lot", "on {n} lots") }}</span></a>
+      <a class="stat" href="{{ url_for('my_bids') }}"><span class="stat-value">{{ stats['won'] }}</span><span class="stat-label">{{ _("Auctions won") }}</span><span class="stat-sub">{% if stats['bid_lots'] %}{{ _("{n}% win rate", n=(stats['won'] * 100 / stats['bid_lots'])|round|int) }}{% else %}{{ _("No bids yet") }}{% endif %}</span></a>
+      <a class="stat" href="{{ url_for('my_sales') }}"><span class="stat-value">{{ stats['earned']|money }}</span><span class="stat-label">{{ _("Earned") }}</span><span class="stat-sub">{{ plural(stats['sold'], "from {n} sale", "from {n} sales") }}</span></a>
+      <a class="stat" href="{{ url_for('favorites') }}"><span class="stat-value">{{ stats['favorites'] }}</span><span class="stat-label">{{ _("Favorites") }}</span><span class="stat-sub">{{ plural(stats['swaps'], "{n} swap offer sent", "{n} swap offers sent") }}</span></a>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title">{{ _("Your lots") }}</h2><a class="text-link" href="{{ url_for('my_lots') }}">{{ _("See all") }}</a></div>
+      {% if recent_lots %}
+      <ul class="mini-list">{% for lot in recent_lots %}
+        <li><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">
+          {{ thumb(lot) }}
+          <span class="mini-main"><strong>{{ lot['title'] }}</strong><small>{{ _('Closes') if lot['status'] == 'active' else _('Ended') }} {{ lot['closes_at']|date }}</small></span>
+          <span class="badge {{ 'badge-live' if lot['status'] == 'active' }}">{% if lot['status'] == 'active' %}<i></i>{% endif %}{{ _(status_names[lot['status']]) }}</span>
+          <strong class="mini-price">{{ lot['current_price']|money }}</strong>
+        </a></li>
+      {% endfor %}</ul>
+      {% else %}
+      <div class="empty-inline">{{ _("You have not listed anything yet.") }}{% if is_user %} <a href="{{ url_for('create_lot') }}">{{ _("List your first lot") }}</a>{% endif %}</div>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title">{{ _("Recent bids") }}</h2><a class="text-link" href="{{ url_for('my_bids') }}">{{ _("See all") }}</a></div>
+      {% if recent_bids %}
+      <ul class="mini-list">{% for bid in recent_bids %}
+        {% set leading = bid['my_bid'] >= bid['current_price'] %}
+        <li><a href="{{ url_for('lot_detail', lot_id=bid['id']) }}">
+          {{ thumb(bid) }}
+          <span class="mini-main"><strong>{{ bid['title'] }}</strong><small>{{ _("Your top bid {amount}", amount=bid['my_bid']|money) }}</small></span>
+          {% if bid['status'] == 'active' %}
+            <span class="badge {{ 'badge-win' if leading else 'badge-warn' }}">{{ icon('arrow-up' if leading else 'arrow-down', 13) }}{{ _('Leading') if leading else _('Outbid') }}</span>
+          {% else %}<span class="badge">{{ _(status_names[bid['status']]) }}</span>{% endif %}
+          <strong class="mini-price">{{ bid['current_price']|money }}</strong>
+        </a></li>
+      {% endfor %}</ul>
+      {% else %}
+      <div class="empty-inline">{{ _("No bids yet.") }} <a href="{{ url_for('home') }}">{{ _("Explore live lots") }}</a></div>
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="profile-side">
+    {% if is_user %}
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title">{{ _("Reviews of you") }}</h2><a class="text-link" href="{{ url_for('seller_page', user_id=me['id']) }}">{{ _("All") }}</a></div>
+      {% if rating['average'] %}
+        <div class="rating-summary"><strong>{{ rating['average'] }}</strong><span class="stars stars-lg" aria-hidden="true">{{ rating['average']|stars }}</span><small class="muted">{{ plural(rating['count'], "{n} review", "{n} reviews") }}</small></div>
+        <ul class="review-list review-list-compact">{% for review in reviews %}
+          <li><div class="review"><div class="review-top"><strong>{{ public_name(review['first_name'], review['last_name'], review['email']) }}</strong><span class="stars">{{ review['stars']|stars }}</span></div>{% if review['comment'] %}<p>{{ review['comment'] }}</p>{% endif %}</div></li>
+        {% endfor %}</ul>
+      {% else %}<div class="empty-inline">{{ _("Buyers who win your lots can rate you here.") }}</div>{% endif %}
+    </section>
+    {% endif %}
+    {% if is_user %}
+    <section class="panel wallet-mini">
+      <div class="panel-head"><h2 class="panel-title">{{ _("Wallet") }}</h2><a class="text-link" href="{{ url_for('wallet_page') }}">{{ _("Open") }}</a></div>
+      <span class="price-label">{{ _("Available") }}</span>
+      <strong class="price price-lg">{{ me['balance']|money }}</strong>
+      <div class="split-line"><span class="muted">{{ _("Held in deposits") }}</span><strong>{{ held_total|money }}</strong></div>
+      <a class="button button-ghost button-block" href="{{ url_for('wallet_page') }}">{{ icon('plus', 16) }}{{ _("Add money") }}</a>
+    </section>
+    {% endif %}
+
+    <section class="panel" id="settings">
+      <h2 class="panel-title">{{ _("Personal details") }}</h2>
+      <form method="post" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field-row">
+          <label class="field"><span>{{ _("First name") }}</span><input name="first_name" required maxlength="100" autocomplete="given-name" value="{{ me['first_name'] or '' }}"></label>
+          <label class="field"><span>{{ _("Last name") }}</span><input name="last_name" required maxlength="100" autocomplete="family-name" value="{{ me['last_name'] or '' }}"></label>
+        </div>
+        <label class="field"><span>{{ _("Email") }}</span><input value="{{ me['email'] }}" disabled></label>
+        <button class="button" name="action" value="name">{{ _("Save changes") }}</button>
+      </form>
+    </section>
+
+    <section class="panel" id="security">
+      <h2 class="panel-title">{{ icon('lock', 16) }} {{ _("Password") }}</h2>
+      <form method="post" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="field"><span>{{ _("Current password") }}</span><input type="password" name="current_password" required autocomplete="current-password"></label>
+        <label class="field"><span>{{ _("New password (at least 8 characters)") }}</span><input type="password" name="new_password" required minlength="8" autocomplete="new-password"></label>
+        <button class="button button-ghost" name="action" value="password">{{ _("Change password") }}</button>
+      </form>
+      <div class="split-line"><span class="muted">{{ icon('shield', 16) }} {{ _("Two-factor authentication") }}</span><strong>{{ _("On") if me['totp_enabled'] else _("Off") }}</strong></div>
+      <a class="button button-ghost button-block" href="{{ url_for('account_security') }}">{{ icon('shield', 16) }}{{ _("2FA, sessions and activity") }}</a>
+    </section>
+  </aside>
+</div>
+{% endblock %}

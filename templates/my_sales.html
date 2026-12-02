@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import thumb with context %}
+{% block title %}{{ _("My sales | Mini Auction") }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>{{ _("My sales") }}</h1><p class="muted">{{ _("Auctions of yours that have ended, and what was paid to your wallet.") }}</p></div>
+  <div class="total-card"><span class="price-label">{{ _("Earned in total") }}</span><strong class="price price-lg">{{ total|money }}</strong></div>
+</header>
+{% if sales %}<section class="panel"><ul class="row-list">{% for sale in sales %}
+  <li>
+    {{ thumb(sale) }}
+    <span class="row-main"><a href="{{ url_for('lot_detail', lot_id=sale['id']) }}">{{ sale['title'] }}</a>
+      <small>{% if sale['swap_item'] %}{{ _("Swapped for {item}", item=sale['swap_item']) }}{% elif sale['final_bid'] and sale['status'] == 'closed' %}{{ _("Sold to {buyer} for {amount}", buyer=sale['buyer_email'], amount=sale['final_bid']|money) }}{% elif sale['final_bid'] %}{{ _("Ended at {amount}, below your reserve price", amount=sale['final_bid']|money) }}{% else %}{{ _("Closed without bids") }}{% endif %}, {{ sale['closes_at']|date }}{% if sale['stars'] %}. {{ _("Rated") }} <span class="stars">{{ sale['stars']|stars }}</span>{% endif %}</small></span>
+    {% if sale['deal_status'] %}<a class="badge {{ 'badge-win' if sale['deal_status'] == 'received' else 'badge-warn' }}" href="{{ url_for('lot_detail', lot_id=sale['id']) }}#deal">{{ {'pending': _('Hand over the item'), 'sent': _('Waiting for buyer'), 'received': _('Received')}[sale['deal_status']] }}</a>{% endif %}
+    {% if sale['payout'] %}<span class="ledger-amount"><span class="amount-in">+{{ sale['payout']|money }}</span><small>{{ _("Paid to wallet") }}</small></span>
+    {% else %}<span class="badge">{{ _('Swapped') if sale['swap_item'] else (_('Unsold') if sale['status'] == 'unsold' else _('No payout')) }}</span>{% endif %}
+  </li>{% endfor %}</ul></section>
+{% else %}<div class="empty-state">{{ icon('wallet', 28) }}<h3>{{ _("No finished sales yet") }}</h3><p>{{ _("When one of your auctions ends with a winner, the money appears in your wallet and here.") }}</p><a class="button" href="{{ url_for('my_lots') }}">{{ _("See my lots") }}</a></div>{% endif %}
+{% endblock %}

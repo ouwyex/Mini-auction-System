@@ -1,24 +1,45 @@
 {% extends "base.html" %}
-{% block title %}Wallet | Mini Auction{% endblock %}
-{% block content %}<div class="page-heading"><div><p class="eyebrow">Your money</p><h1>Wallet</h1><p>Play money for this demo. A deposit is taken from your balance before you can bid on a lot, and every movement is listed below.</p></div></div>
-<div class="wallet-summary">
-  <div class="wallet-balance"><span class="price-label">Available balance</span><strong class="price">{{ "%.2f"|format(balance) }}</strong></div>
-  <div class="wallet-held"><span class="price-label">Held in deposits</span><strong class="price">{{ "%.2f"|format(held_total) }}</strong></div>
+{% from "_icons.html" import icon %}
+{% block title %}{{ _("Wallet | Mini Auction") }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>{{ _("Wallet") }}</h1><p class="muted">{{ _("Play money for this demo. A deposit is taken from your balance before you can bid on a lot, and every movement is listed below.") }}</p></div>
+</header>
+
+<div class="wallet-grid">
+  <section class="balance-card">
+    <span class="price-label">{{ _("Available balance") }}</span>
+    <strong class="price price-xl">{{ balance|money }}</strong>
+    <div class="split-line"><span>{{ _("Held in deposits") }}</span><strong>{{ held_total|money }}</strong></div>
+  </section>
+  <form method="post" action="{{ url_for('top_up') }}" class="panel topup-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2 class="panel-title">{{ _("Add money") }}</h2>
+    <label class="field"><span>{{ _("Amount (demo, up to {amount})", amount=max_top_up|money) }}</span><input type="number" name="amount" min="0.01" max="{{ max_top_up }}" step="0.01" required inputmode="decimal" placeholder="0.00"></label>
+    <div class="quick-bids" data-fill-amount>
+      <button type="button" class="chip" data-value="5000">{{ 5000|money }}</button><button type="button" class="chip" data-value="10000">{{ 10000|money }}</button><button type="button" class="chip" data-value="50000">{{ 50000|money }}</button>
+    </div>
+    <button type="submit" class="button button-block">{{ _("Add to wallet") }}</button>
+  </form>
 </div>
-<form method="post" action="{{ url_for('top_up') }}" class="form wallet-form">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <label>Add money (demo, up to {{ "%.2f"|format(max_top_up) }}) <input type="number" name="amount" min="0.01" max="{{ max_top_up }}" step="0.01" required></label>
-  <button type="submit">Add to wallet</button>
-</form>
-<section class="admin-section"><div class="section-head"><div><p class="eyebrow">Guarantees</p><h2>My deposits</h2></div></div>
-{% if deposits %}<ul class="data-list">{% for deposit in deposits %}<li><span><a href="{{ url_for('lot_detail', lot_id=deposit['lot_id']) }}">{{ deposit['title'] }}</a><br><span class="status-text">Deposit · {{ "%.2f"|format(deposit['amount']) }}</span></span><span class="tag">{{ {'held': 'Held', 'returned': 'Returned', 'applied': 'Applied to purchase'}[deposit['status']] }}</span></li>{% endfor %}</ul>
-{% else %}<div class="empty-state">You have not paid any deposits yet. Open a lot to pay its deposit.</div>{% endif %}
+
+<section class="panel">
+  <div class="panel-head"><h2 class="panel-title">{{ _("My deposits") }}</h2><span class="muted">{{ _("Guarantees for lots you bid on") }}</span></div>
+  {% if deposits %}<ul class="row-list">{% for deposit in deposits %}
+    <li><span class="row-main"><a href="{{ url_for('lot_detail', lot_id=deposit['lot_id']) }}">{{ deposit['title'] }}</a><small>{{ _("Deposit {amount}", amount=deposit['amount']|money) }}</small></span>
+      <span class="badge {{ {'held': 'badge-soft', 'returned': '', 'applied': 'badge-win'}[deposit['status']] }}">{{ {'held': _('Held'), 'returned': _('Returned'), 'applied': _('Applied to purchase')}[deposit['status']] }}</span></li>
+  {% endfor %}</ul>
+  {% else %}<div class="empty-inline">{{ _("You have not paid any deposits yet. Open a lot to pay its deposit.") }}</div>{% endif %}
 </section>
-<section class="admin-section"><div class="section-head"><div><p class="eyebrow">Ledger</p><h2>Transaction history</h2></div></div>
-{% if transactions %}<ul class="data-list">{% for tx in transactions %}
-  <li>
-    <span><strong>{{ labels[tx['kind']] }}</strong><br><span class="status-text">{{ tx['description'] }}</span><br><span class="status-text">{{ tx['created_at'] }} UTC</span></span>
-    <span class="ledger-amount"><span class="{{ 'amount-in' if tx['amount'] > 0 else 'amount-out' }}">{{ '+' if tx['amount'] > 0 }}{{ "%.2f"|format(tx['amount']) }}</span><span class="status-text">Balance {{ "%.2f"|format(tx['balance_after']) }}</span></span>
-  </li>{% endfor %}</ul>
-{% else %}<div class="empty-state">No wallet activity yet. Add money to start.</div>{% endif %}
-</section>{% endblock %}
+
+<section class="panel">
+  <div class="panel-head"><h2 class="panel-title">{{ _("Transaction history") }}</h2></div>
+  {% if transactions %}<ul class="row-list ledger">{% for tx in transactions %}
+    <li>
+      <span class="ledger-icon {{ 'is-in' if tx['amount'] > 0 else 'is-out' }}">{{ icon('arrow-down' if tx['amount'] > 0 else 'arrow-up', 15) }}</span>
+      <span class="row-main"><strong>{{ _(labels[tx['kind']]) }}</strong><small>{{ tx['description']|tr }}</small><small>{{ tx['created_at']|dt }}</small></span>
+      <span class="ledger-amount"><span class="{{ 'amount-in' if tx['amount'] > 0 else 'amount-out' }}">{{ '+' if tx['amount'] > 0 }}{{ tx['amount']|money }}</span><small>{{ _("Balance {amount}", amount=tx['balance_after']|money) }}</small></span>
+    </li>{% endfor %}</ul>
+  {% else %}<div class="empty-inline">{{ _("No wallet activity yet. Add money to start.") }}</div>{% endif %}
+</section>
+{% endblock %}

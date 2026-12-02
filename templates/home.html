@@ -1,47 +1,109 @@
 {% extends "base.html" %}
-{% block title %}Discover lots | Mini Auction{% endblock %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import card with context %}
+{% block title %}{{ _("Explore lots | Mini Auction") }}{% endblock %}
 {% block content %}
-{% set headings = {'active': 'Active lots', 'closed': 'Closed lots', 'unsold': 'Unsold lots', 'all': 'All lots'} %}
+{% set headings = {'active': 'Live now', 'closed': 'Closed lots', 'unsold': 'Unsold lots', 'all': 'All lots'} %}
+{% set tabs = [('active', 'Live'), ('closed', 'Closed'), ('unsold', 'Unsold'), ('all', 'All')] %}
+
 <section class="hero">
-  <div class="hero-copy"><p class="eyebrow">A better kind of marketplace</p><h1>Find the one.<br>Make it yours.</h1><p>One-of-a-kind finds, a little friendly competition, and the thrill of the final bid.</p><a class="button" href="#active-lots">Explore active lots <span aria-hidden="true">↓</span></a></div>
-  <aside class="hero-note"><strong>Good things go to good homes.</strong><span>Browse the latest lots and place a bid when something catches your eye.</span></aside>
-</section>
-<section id="active-lots">
-<div class="section-head"><div><p class="eyebrow">The current collection</p><h2>{{ headings[filters['status']] }}</h2></div><p>Find your next favorite thing.</p></div>
-<form class="filter-bar" method="get" action="{{ url_for('home') }}#active-lots">
-  <label>Search by title <input type="search" name="q" maxlength="100" value="{{ filters['q'] }}" placeholder="e.g. camera"></label>
-  <label>Status
-    <select name="status">
-      <option value="active" {{ 'selected' if filters['status'] == 'active' }}>Active</option>
-      <option value="closed" {{ 'selected' if filters['status'] == 'closed' }}>Closed</option>
-      <option value="unsold" {{ 'selected' if filters['status'] == 'unsold' }}>Unsold</option>
-      <option value="all" {{ 'selected' if filters['status'] == 'all' }}>All</option>
-    </select>
-  </label>
-  <label>Min price <input type="number" name="min_price" min="0" step="0.01" value="{{ filters['min_price'] }}" placeholder="0.00"></label>
-  <label>Max price <input type="number" name="max_price" min="0" step="0.01" value="{{ filters['max_price'] }}" placeholder="Any"></label>
-  <label class="check filter-check"><input type="checkbox" name="swaps" value="1" {{ 'checked' if filters['swaps'] }}><span>Only lots that accept item swaps</span></label>
-  <div class="filter-actions"><button type="submit">Apply</button>{% if is_filtered %}<a class="button secondary" href="{{ url_for('home') }}#active-lots">Reset</a>{% endif %}</div>
-</form>
-{% if is_filtered %}<p class="result-count">{{ lots|length }} lot{{ '' if lots|length == 1 else 's' }} found</p>{% endif %}
-{% if lots %}
-<div class="cards">
-{% for item in lots %}{% set lot = item['lot'] %}
-  <article class="lot-card">
-    <div class="lot-art" aria-hidden="true"><span>{{ lot['title'][:1] }}</span></div>
-    <div class="lot-body">
-      <div class="lot-topline">
-        {% if lot['status'] == 'active' %}<span class="tag">Live auction</span><span class="lot-time">{{ item['remaining'] }} left</span>
-        {% else %}<span class="tag">{{ 'swapped' if lot['swapped'] else lot['status'] }}</span>{% endif %}
-      </div>
-      <h3 class="lot-title"><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">{{ lot['title'] }}</a></h3>
-      {% if lot['accepts_swaps'] and lot['status'] == 'active' %}<span class="swap-chip">Swaps welcome</span>{% endif %}
-      <div class="price-row"><div><span class="price-label">{{ 'Current bid' if lot['status'] == 'active' else ('Last bid' if lot['swapped'] else 'Final price') }}</span><strong class="price">{{ "%.2f"|format(lot['current_price']) }}</strong></div><span class="arrow" aria-hidden="true">↗</span></div>
+  <div class="hero-copy">
+    <p class="hero-kicker">{{ _("A better kind of marketplace") }}</p>
+    <h1>{{ _("Find the one.") }}<br>{{ _("Make it yours.") }}</h1>
+    <p>{{ _("One-of-a-kind finds, a little friendly competition, and the thrill of the final bid.") }}</p>
+    <div class="hero-actions">
+      <a class="button" href="#active-lots">{{ _("Explore active lots") }}{{ icon('arrow-south', 16) }}</a>
+      {% if not current_user %}
+      <a class="button button-ghost" href="{{ url_for('register') }}">{{ _("Create an account") }}</a>
+      {% elif current_user['role'] == 'user' %}
+      <a class="button button-ghost" href="{{ url_for('create_lot') }}">{{ icon('plus', 16) }}{{ _("List an item") }}</a>
+      {% endif %}
     </div>
-  </article>
-{% endfor %}
-</div>
-{% elif is_filtered %}<div class="empty-state">No lots match these filters. Try a wider price range or a different search.</div>
-{% else %}<div class="empty-state">No active lots right now. Check back soon for something special.</div>{% endif %}
+  </div>
+  <div class="hero-note">
+    <strong>{{ _("Good things go to good homes.") }}</strong>
+    <span>{{ _("Browse the latest lots and place a bid when something catches your eye.") }}</span>
+  </div>
+</section>
+
+<section id="active-lots" class="browse">
+  <div class="browse-head">
+    <div>
+      <h2>{{ _(headings[filters['status']]) }}</h2>
+      <p class="muted">{% if is_filtered %}{{ plural(total, "{n} lot found", "{n} lots found") }}{% else %}{{ plural(total, "{n} lot", "{n} lots") }}{% endif %}</p>
+    </div>
+    <nav class="segmented" aria-label="{{ _("Lot status") }}">
+      {% for value, label in tabs %}
+        <a href="{{ url_for('home', status=value, category=filters['category'] or None, q=filters['q'] or None, min_price=filters['min_price'] or None, max_price=filters['max_price'] or None, swaps='1' if filters['swaps'] else None) }}#active-lots"
+           class="{{ 'is-active' if filters['status'] == value }}"{% if filters['status'] == value %} aria-current="true"{% endif %}>{{ _(label) }}</a>
+      {% endfor %}
+    </nav>
+  </div>
+
+  <nav class="category-chips" aria-label="{{ _("Categories") }}">
+    <a class="cat-chip {{ 'is-active' if not filters['category'] }}" href="{{ url_for('home', status=filters['status'], q=filters['q'] or None, swaps='1' if filters['swaps'] else None) }}#active-lots">{{ _("All categories") }}</a>
+    {% for code, label in categories.items() %}
+      <a class="cat-chip {{ 'is-active' if filters['category'] == code }}" href="{{ url_for('home', status=filters['status'], category=code, q=filters['q'] or None, swaps='1' if filters['swaps'] else None) }}#active-lots">{{ _(label) }}{% if category_counts.get(code) %}<span>{{ category_counts[code] }}</span>{% endif %}</a>
+    {% endfor %}
+  </nav>
+
+  <details class="filter-wrap" data-filters data-filtered="{{ '1' if is_filtered else '' }}" open>
+  <summary class="button button-ghost filter-summary">{{ icon('filter', 16) }}{{ _("Filters") }}{% if is_filtered %}<span class="badge badge-soft">{{ _("On") }}</span>{% endif %}</summary>
+  <form class="filter-bar" method="get" action="{{ url_for('home') }}#active-lots">
+    <input type="hidden" name="status" value="{{ filters['status'] }}">
+    <label class="field field-grow"><span>{{ _("Search by title") }}</span>
+      <span class="input-icon">{{ icon('search', 16) }}<input type="search" name="q" maxlength="100" value="{{ filters['q'] }}" placeholder="{{ _("What are you looking for?") }}"></span>
+    </label>
+    <input type="hidden" name="category" value="{{ filters['category'] }}">
+    <label class="field"><span>{{ _("Time left") }}</span>
+      <select name="timing">
+        <option value="" {{ 'selected' if not filters['timing'] }}>{{ _("Any") }}</option>
+        <option value="express" {{ 'selected' if filters['timing'] == 'express' }}>{{ _("Express (under 24h)") }}</option>
+        <option value="standard" {{ 'selected' if filters['timing'] == 'standard' }}>{{ _("Standard (1–3 days)") }}</option>
+        <option value="long_term" {{ 'selected' if filters['timing'] == 'long_term' }}>{{ _("Long-term (3+ days)") }}</option>
+      </select>
+    </label>
+    <label class="field"><span>{{ _("Condition") }}</span>
+      <select name="condition">
+        <option value="">{{ _("Any") }}</option>
+        {% for code, label in conditions.items() %}<option value="{{ code }}" {{ 'selected' if filters['condition'] == code }}>{{ _(label) }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>{{ _("Sort by") }}</span>
+      <select name="sort">
+        <option value="">{{ _('Ending soonest') if filters['status'] == 'active' else _('Most recent') }}</option>
+        {% for code, item in sorts.items() %}{% if code != 'ending' %}<option value="{{ code }}" {{ 'selected' if filters['sort'] == code }}>{{ _(item[0]) }}</option>{% endif %}{% endfor %}
+      </select>
+    </label>
+    <label class="field"><span>{{ _("Min price") }}</span><input type="number" name="min_price" min="0" step="0.01" value="{{ filters['min_price'] }}" placeholder="0.00"></label>
+    <label class="field"><span>{{ _("Max price") }}</span><input type="number" name="max_price" min="0" step="0.01" value="{{ filters['max_price'] }}" placeholder="{{ _("Any") }}"></label>
+    <label class="switch"><input type="checkbox" name="swaps" value="1" {{ 'checked' if filters['swaps'] }}><span class="switch-track" aria-hidden="true"></span><span>{{ _("Accepts swaps") }}</span></label>
+    <div class="filter-actions">
+      <button type="submit" class="button">{{ icon('filter', 16) }}{{ _("Apply") }}</button>
+      {% if is_filtered %}<a class="button button-ghost" href="{{ url_for('home') }}#active-lots">{{ _("Reset") }}</a>{% endif %}
+    </div>
+  </form>
+  </details>
+
+  {% if lots %}
+  <div class="cards">
+  {% for item in lots %}
+    {{ card(item['lot'], remaining=item['remaining'], timing=item['timing'], saved=item['lot']['id'] in favorites,
+            show_heart=current_user and current_user['role'] == 'user' and item['lot']['seller_id'] != current_user['id']) }}
+  {% endfor %}
+  </div>
+  {% if pages > 1 %}
+  {% set args = request.args.to_dict() %}
+  <nav class="pager" aria-label="{{ _("Pages") }}">
+    {% if page > 1 %}{% set _unused = args.update({'page': page - 1}) %}<a class="button button-ghost button-small" href="{{ url_for('home', **args) }}#active-lots" rel="prev">{{ _("Previous") }}</a>{% endif %}
+    {% for n in range(1, pages + 1) %}{% set _unused = args.update({'page': n}) %}<a class="pager-num {{ 'is-active' if n == page }}" href="{{ url_for('home', **args) }}#active-lots"{% if n == page %} aria-current="page"{% endif %}>{{ n }}</a>{% endfor %}
+    {% if page < pages %}{% set _unused = args.update({'page': page + 1}) %}<a class="button button-ghost button-small" href="{{ url_for('home', **args) }}#active-lots" rel="next">{{ _("Next") }}</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% elif is_filtered %}
+  <div class="empty-state">{{ icon('search', 28) }}<h3>{{ _("No lots match these filters") }}</h3><p>{{ _("Try a wider price range or a different search.") }}</p><a class="button button-ghost" href="{{ url_for('home') }}">{{ _("Reset filters") }}</a></div>
+  {% else %}
+  <div class="empty-state">{{ icon('gavel', 28) }}<h3>{{ _("No active lots right now") }}</h3><p>{{ _("New lots appear here as soon as sellers publish them.") }}</p>{% if current_user and current_user['role'] == 'user' %}<a class="button" href="{{ url_for('create_lot') }}">{{ _("List the first one") }}</a>{% endif %}</div>
+  {% endif %}
 </section>
 {% endblock %}

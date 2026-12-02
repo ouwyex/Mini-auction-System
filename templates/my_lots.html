@@ -1,5 +1,22 @@
 {% extends "base.html" %}
-{% block title %}My lots | Mini Auction{% endblock %}
-{% block content %}<div class="page-heading"><div><p class="eyebrow">Your marketplace</p><h1>My lots</h1><p>Keep track of what you have listed and how each auction is going.</p></div><a class="button" href="{{ url_for('create_lot') }}">Create a lot <span aria-hidden="true">+</span></a></div>
-{% if lots %}<ul class="data-list">{% for lot in lots %}<li><span><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">{{ lot['title'] }}</a><br><span class="status-text">{{ 'swapped' if lot['swapped'] else lot['status'] }} · Current bid {{ "%.2f"|format(lot['current_price']) }}{% if lot['accepts_swaps'] %} · accepts swaps{% if lot['pending_offers'] %} · {{ lot['pending_offers'] }} pending offer{{ '' if lot['pending_offers'] == 1 else 's' }}{% endif %}{% endif %}</span></span><span class="list-actions">{% if lot['status'] == 'active' %}<a class="button secondary" href="{{ url_for('edit_lot', lot_id=lot['id']) }}">Edit</a><form class="inline" method="post" action="{{ url_for('cancel_lot', lot_id=lot['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Cancel</button></form>{% endif %}</span></li>{% endfor %}</ul>
-{% else %}<div class="empty-state">You have not created any lots yet.<p><a class="button" href="{{ url_for('create_lot') }}">List your first lot</a></p></div>{% endif %}{% endblock %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import thumb with context %}
+{% block title %}{{ _("My lots | Mini Auction") }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>{{ _("My lots") }}</h1><p class="muted">{{ _("Everything you have listed and how each auction is going.") }}</p></div>
+  <a class="button" href="{{ url_for('create_lot') }}">{{ icon('plus', 16) }}{{ _("Create a lot") }}</a>
+</header>
+{% if lots %}<section class="panel"><ul class="row-list">{% for lot in lots %}
+  <li>
+    {{ thumb(lot) }}
+    <span class="row-main"><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">{{ lot['title'] }}</a>
+      <small>{{ _("Current bid {amount}", amount=lot['current_price']|money) }}{% if lot['accepts_swaps'] %}, {{ _("accepts swaps") }}{% if lot['pending_offers'] %}, {{ plural(lot['pending_offers'], "{n} pending offer", "{n} pending offers") }}{% endif %}{% endif %}</small></span>
+    <span class="badge {{ 'badge-live' if lot['status'] == 'active' }}">{% if lot['status'] == 'active' %}<i></i>{% endif %}{{ _('swapped' if lot['swapped'] else lot['status']) }}</span>
+    <span class="list-actions">{% if lot['status'] == 'active' %}
+      <a class="button button-small button-ghost" href="{{ url_for('edit_lot', lot_id=lot['id']) }}">{{ icon('edit', 15) }}{{ _("Edit") }}</a>
+      <form method="post" action="{{ url_for('cancel_lot', lot_id=lot['id']) }}" data-confirm="Cancel “{{ lot['title'] }}”? Deposits are returned and swap offers cancelled."><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="button button-small button-danger-ghost">{{ icon('trash', 15) }}{{ _("Cancel") }}</button></form>
+    {% endif %}</span>
+  </li>{% endfor %}</ul></section>
+{% else %}<div class="empty-state">{{ icon('tag', 28) }}<h3>{{ _("You have not created any lots yet") }}</h3><p>{{ _("Add a title, a starting price and a closing time. It takes a minute.") }}</p><a class="button" href="{{ url_for('create_lot') }}">{{ _("List your first lot") }}</a></div>{% endif %}
+{% endblock %}

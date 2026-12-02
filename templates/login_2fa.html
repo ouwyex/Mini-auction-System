@@ -1,9 +1,16 @@
 {% extends "base.html" %}
-{% block title %}Two-factor check | Mini Auction{% endblock %}
-{% block content %}<div class="page-heading"><div><p class="eyebrow">One more step</p><h1>Enter your code</h1><p>Open your authenticator app and type the 6-digit code for Mini Auction. Lost your phone? Use one of your recovery codes instead.</p></div></div>
-<form method="post" class="form">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <label>Authentication or recovery code <input type="text" name="code" required autofocus autocomplete="one-time-code" inputmode="text" maxlength="20" placeholder="123456 or ABCDE-FGHJK"></label>
-  <button type="submit">Verify and log in</button>
-  <a class="status-text" href="{{ url_for('login') }}">Start over</a>
-</form>{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ _("Two-factor check | Mini Auction") }}{% endblock %}
+{% block content %}
+<div class="auth">
+  <form method="post" class="auth-card form-stack">
+    <span class="brand-mark brand-mark-lg" aria-hidden="true">{{ icon('shield', 22) }}</span>
+    <h1>{{ _("Enter your code") }}</h1>
+    <p class="muted">{{ _("Open your authenticator app and type the 6-digit code for Mini Auction. Lost your phone? Use one of your recovery codes instead.") }}</p>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>{{ _("Authentication or recovery code") }}</span><input type="text" name="code" required autofocus autocomplete="one-time-code" inputmode="text" maxlength="20" placeholder="123456 / ABCDE-FGHJK"></label>
+    <button type="submit" class="button button-block button-lg">{{ _("Verify and log in") }}</button>
+    <p class="auth-switch"><a href="{{ url_for('login') }}">{{ _("Start over") }}</a></p>
+  </form>
+</div>
+{% endblock %}

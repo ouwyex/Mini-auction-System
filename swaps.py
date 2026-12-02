@@ -15,6 +15,7 @@ The site only records the agreement. It does not check the item, its value, or t
 
 All helpers work inside the caller's transaction and never commit.
 """
+from currency import money
 import math
 
 import notifications
@@ -51,7 +52,7 @@ def parse_offer(title, description, raw_value):
         except ValueError:
             raise ValueError("The estimated value must be a number.") from None
         if not math.isfinite(value) or value <= 0 or value > MAX_VALUE:
-            raise ValueError(f"The estimated value must be greater than zero and at most {MAX_VALUE:.2f}.")
+            raise ValueError(f"The estimated value must be greater than zero and at most {money(MAX_VALUE)}.")
     return title, description, value
 
 
@@ -123,7 +124,7 @@ def accept_offer(database, offer, lot):
         notifications.create_notification(
             database, deposit["user_id"],
             f"'{lot['title']}' was swapped for an item, so the auction ended. "
-            f"Your deposit of {deposit['amount']:.2f} was returned.",
+            f"Your deposit of {money(deposit['amount'])} was returned.",
             lot_id=lot["id"],
         )
 

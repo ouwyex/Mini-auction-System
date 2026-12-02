@@ -1,20 +1,29 @@
 """Flask entry point for the student mini-auction demo."""
+from currency import money
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
-import os
 import secrets
 import sqlite3
 import math
+import os
 import time
 
 from cryptography.fernet import Fernet
-from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
-from werkzeug.middleware.proxy_fix import ProxyFix
+from markupsafe import Markup
+from flask import (Flask, abort, flash, g, jsonify, redirect, render_template, request, send_from_directory,
+                   session, url_for)
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from auction_categories import classify_auction
 import auth
+import bidding
+import hashlib
+import i18n
+import mailer
+import media
 import notifications
+import social
 import swaps
 import twofactor
 import wallet
@@ -25,9 +34,8 @@ app = Flask(__name__)
 _checked_databases = set()
 
 LOT_STATUSES = ("active", "closed", "unsold")
-# FR-02: a bid placed in the last 30 seconds extends the auction by 2 minutes.
-SOFT_CLOSE_WINDOW = timedelta(seconds=30)
-SOFT_CLOSE_EXTENSION = timedelta(minutes=2)
+SOFT_CLOSE_WINDOW = bidding.SOFT_CLOSE_WINDOW
+SOFT_CLOSE_EXTENSION = bidding.SOFT_CLOSE_EXTENSION
 SECRET_KEY_FILE = BASE_DIR / ".secret_key"
 TOTP_KEY_FILE = BASE_DIR / ".totp_key"
 
@@ -50,7 +58,7 @@ def load_secret_key():
     """The session-signing key: SECRET_KEY from the environment, else a random key kept in .secret_key.
 
     Flask sessions are signed cookies, so anyone who knows this key can forge a session cookie.
-    It must never be in the repository.
+    It must never be in the repository, and there is no fixed fallback value.
     """
     return load_key("SECRET_KEY", SECRET_KEY_FILE, lambda: secrets.token_hex(32))
 
@@ -62,22 +70,29 @@ app.config["TOTP_ENCRYPTION_KEY"] = load_key("TOTP_ENCRYPTION_KEY", TOTP_KEY_FIL
                                              lambda: Fernet.generate_key().decode("ascii"))
 # Administrators must turn on 2FA before they can use the admin page.
 app.config["REQUIRE_ADMIN_2FA"] = True
-app.config["DATABASE"] = str(DATABASE)
-if os.environ.get("BEHIND_PROXY") == "1":
-    # Behind one reverse proxy (nginx, a PaaS router) the client IP comes from X-Forwarded-For.
-    # Only enable this when there really is a proxy, or anyone can fake their IP for the rate limit.
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 # Cookie hardening: no JavaScript access, not sent on cross-site POSTs, HTTPS-only when deployed.
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE") == "1"
+# Links in e-mails (password reset) are built from this address, never from the request's Host
+# header, which a visitor controls. Example: https://USERNAME.pythonanywhere.com
+app.config["SITE_URL"] = (os.environ.get("SITE_URL") or "").rstrip("/")
+if os.environ.get("TRUSTED_HOSTS"):
+    # Requests for any other host name are refused (comma-separated, e.g. "user.pythonanywhere.com").
+    app.config["TRUSTED_HOSTS"] = [host.strip() for host in os.environ["TRUSTED_HOSTS"].split(",") if host.strip()]
+# On a host such as PythonAnywhere the site runs behind an HTTPS proxy. BEHIND_PROXY=1 takes the client
+# IP (for rate limits) and the https scheme from the proxy, and keeps the session cookie on HTTPS only.
+# X-Forwarded-Host is not trusted: links in e-mails use SITE_URL instead.
+if os.environ.get("BEHIND_PROXY") == "1":
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
+    app.config["SESSION_COOKIE_SECURE"] = True
 # Compared with a real hash when the email is unknown, so response time does not reveal accounts.
 DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(16))
-CONTENT_SECURITY_POLICY = (
-    "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-    "img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; "
-    "frame-ancestors 'none'"
-)
+app.config["DATABASE"] = str(DATABASE)
+app.config["UPLOAD_FOLDER"] = str(media.UPLOAD_DIR)
+# Slightly above the photo limit so the form fields still fit; media.read_photo enforces 3 MB.
+app.config["MAX_CONTENT_LENGTH"] = media.MAX_PHOTO_BYTES + 512 * 1024
 
 
 def get_db():
@@ -96,12 +111,7 @@ def close_db(_error=None):
         connection.close()
 
 
-def winning_bid(database, lot_id):
-    """Highest bid on a lot; ties go to the earlier bid. None if there are no bids."""
-    return database.execute(
-        "SELECT id, bidder_id, amount FROM bids WHERE lot_id = ? ORDER BY amount DESC, id ASC LIMIT 1",
-        (lot_id,),
-    ).fetchone()
+winning_bid = bidding.winning_bid
 
 
 def close_expired_lots(database):
@@ -119,13 +129,8 @@ def close_expired_lots(database):
             lot = database.execute("SELECT * FROM lots WHERE id = ? AND status = 'active'", (row["id"],)).fetchone()
             if lot is None:
                 continue
-            top = winning_bid(database, lot["id"])
-            database.execute("UPDATE lots SET status = ? WHERE id = ?",
-                             ("closed" if top else "unsold", lot["id"]))
-            # The winner's deposit counts toward the purchase; all other deposits go back to their owners.
-            wallet.settle_lot(database, lot, top["bidder_id"] if top else None)
-            # Swap offers that were never answered can no longer be accepted.
-            swaps.expire_lot_offers(database, lot)
+            # Highest bid wins if it meets the reserve price; deposits are settled and the seller is paid.
+            bidding.close_lot(database, lot)
         database.commit()
     except Exception:
         database.rollback()
@@ -169,7 +174,7 @@ def user_required(view):
     def wrapped(*args, **kwargs):
         user = get_db().execute("SELECT role FROM users WHERE id = ?", (session["user_id"],)).fetchone()
         if not user or user["role"] != "user":
-            abort(403, description="Administrators do not have a wallet.")
+            abort(403, description="This page is for members who buy and sell. Administrators do not have a wallet.")
         return view(*args, **kwargs)
     return wrapped
 
@@ -194,6 +199,39 @@ def owned_lot_or_403(lot_id):
 
 
 @app.before_request
+def choose_language():
+    """The language picked with the switcher, otherwise the browser's preferred one."""
+    chosen = session.get("lang")
+    g.lang = chosen if chosen in i18n.LANGUAGES else i18n.best_match(request.accept_languages)
+
+
+@app.route("/lang/<code>")
+def set_language(code):
+    if code in i18n.LANGUAGES:
+        session["lang"] = code
+    target = request.args.get("next", "")
+    return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("home"))
+
+
+def _(text, **values):
+    """Translate a fixed interface text. Translations are trusted; inserted values are HTML-escaped."""
+    translated = i18n.gettext(getattr(g, "lang", i18n.DEFAULT), text)
+    return Markup(translated).format(**values) if values else Markup(translated)
+
+
+def plural(count, one, many, **values):
+    """English singular or plural form, translated as a whole sentence: plural(3, "{n} bid", "{n} bids")."""
+    return _(one if count == 1 else many, n=count, **values)
+
+
+app.jinja_env.globals.update(_=_, plural=plural, languages=i18n.LANGUAGES)
+# Labels that live in Python (categories, conditions) are translated when shown.
+app.jinja_env.globals.update(category_label=lambda code: _(media.category_label(code)),
+                             condition_label=lambda code: _(media.condition_label(code)))
+app.jinja_env.filters["tr"] = lambda text: i18n.translate_message(getattr(g, "lang", i18n.DEFAULT), text)
+
+
+@app.before_request
 def prepare_request():
     if not Path(app.config["DATABASE"]).exists():
         init_db()
@@ -201,16 +239,20 @@ def prepare_request():
     if app.config["DATABASE"] not in _checked_databases:
         ensure_schema(get_db())
         _checked_databases.add(app.config["DATABASE"])
-    # Expiration is handled during requests, so no background worker is needed.
+    # Expiration and "ending soon" reminders are handled during requests, so no background worker is needed.
     close_expired_lots(get_db())
+    send_ending_soon_reminders(get_db())
     if session.get("user_id"):
-        # The cookie must point to a live server-side session: logged-out, timed-out or revoked
-        # sessions stop working even if someone kept a copy of the cookie.
         user = get_db().execute("SELECT is_blocked FROM users WHERE id = ?", (session["user_id"],)).fetchone()
         if user is None:
             session.clear()
         elif not auth.session_is_valid(get_db(), session["user_id"], session.get("sid")):
+            # The cookie must point to a live server-side session: logged-out, timed-out or revoked
+            # sessions stop working even if someone kept a copy of the cookie.
+            lang = session.get("lang")
             session.clear()
+            if lang:
+                session["lang"] = lang
             flash("Your session has ended. Please log in again.", "error")
         elif user["is_blocked"]:
             session.clear()
@@ -228,7 +270,7 @@ def common_context():
         session["csrf_token"] = secrets.token_urlsafe(32)
     user = None
     if session.get("user_id"):
-        user = get_db().execute("SELECT id, email, role, balance FROM users WHERE id = ?", (session["user_id"],)).fetchone()
+        user = get_db().execute("SELECT id, email, role, balance, first_name, last_name FROM users WHERE id = ?", (session["user_id"],)).fetchone()
     unread_notifications = 0
     if user:
         unread_notifications = notifications.unread_count(get_db(), user["id"])
@@ -236,7 +278,94 @@ def common_context():
         "current_user": user,
         "csrf_token": session["csrf_token"],
         "unread_notifications": unread_notifications,
+        "csp_nonce": csp_nonce(),
     }
+
+
+def csp_nonce():
+    """A fresh random value per response: only <script nonce="..."> tags with it may run inline."""
+    if "csp_nonce" not in g:
+        g.csp_nonce = secrets.token_urlsafe(16)
+    return g.csp_nonce
+
+
+@app.after_request
+def security_headers(response):
+    """Browser-side protection: no framing (clickjacking), no MIME sniffing, no foreign or injected scripts."""
+    response.headers.setdefault("Content-Security-Policy", (
+        f"default-src 'self'; script-src 'self' 'nonce-{csp_nonce()}'; "
+        "style-src 'self' https://fonts.googleapis.com; style-src-attr 'unsafe-inline'; "
+        "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"))
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if request.path.startswith(("/login", "/account", "/profile", "/forgot-password", "/reset-password")):
+        # Login forms, reset links, 2FA secrets and recovery codes must not stay in any cache.
+        response.headers["Cache-Control"] = "no-store"
+    if app.config["SESSION_COOKIE_SECURE"]:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
+
+
+def format_datetime(value, with_time=True):
+    """'1 Dec 2026, 14:05 UTC' from an ISO or SQLite timestamp; unknown values are shown as they are."""
+    if not value:
+        return ""
+    try:
+        moment = datetime.fromisoformat(str(value).replace(" ", "T"))
+    except ValueError:
+        return value
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    month = i18n.gettext(getattr(g, "lang", i18n.DEFAULT), f"{moment:%b}")
+    text = f"{moment.day} {month} {moment:%Y}"
+    return f"{text}, {moment:%H:%M} UTC" if with_time else text
+
+
+def initials(first_name, last_name, email):
+    """Two letters for an avatar: first and last name, otherwise the start of the email."""
+    letters = ((first_name or "")[:1] + (last_name or "")[:1]).strip()
+    return (letters or (email or "?")[:2]).upper()
+
+
+HUES = (140, 35, 175, 95, 20, 160, 60)  # greens, sand, sage and clay: the colours of the brand
+
+
+def avatar_hue(seed):
+    """A stable colour per user or lot, so placeholders differ but never change."""
+    return HUES[int(seed or 0) % len(HUES)]
+
+
+app.jinja_env.filters["money"] = money
+app.jinja_env.filters["dt"] = format_datetime
+app.jinja_env.filters["date"] = lambda value: format_datetime(value, with_time=False)
+app.jinja_env.globals.update(initials=initials, avatar_hue=avatar_hue, categories=media.CATEGORIES,
+                             conditions=media.CONDITIONS, max_photos=media.MAX_PHOTOS)
+app.jinja_env.filters["stars"] = lambda value: "★" * max(0, min(5, int(round(value or 0)))) + \
+    "☆" * (5 - max(0, min(5, int(round(value or 0)))))
+
+
+def mask_email(email):
+    """'a***@e***.com' so other users can tell people apart without seeing the address."""
+    local, _, domain = (email or "").partition("@")
+    if not domain:
+        return (local[:1] or "?") + "***"
+    name, dot, tld = domain.rpartition(".")
+    return f"{local[:1]}***@{(name or tld)[:1]}***{dot}{tld if name else ''}"
+
+
+def public_name(first_name, last_name, email):
+    """'Aigerim K.' when the user gave a name, otherwise a masked email. Never the full address."""
+    first = (first_name or "").strip()
+    last = (last_name or "").strip()
+    if first:
+        return f"{first} {last[:1]}." if last else first
+    return mask_email(email)
+
+
+app.jinja_env.globals["public_name"] = public_name
+app.jinja_env.filters["mask_email"] = mask_email
 
 
 @app.errorhandler(403)
@@ -249,19 +378,18 @@ def too_many_requests(error):
     return render_template("error.html", code=429, message=error.description), 429
 
 
-@app.after_request
-def security_headers(response):
-    """Browser-side protection: no framing (clickjacking), no MIME sniffing, no scripts, no referrer leaks."""
-    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("Referrer-Policy", "same-origin")
-    if request.path.startswith(("/login", "/account")):
-        # Login forms, 2FA secrets and recovery codes must not stay in the browser or proxy cache.
-        response.headers["Cache-Control"] = "no-store"
-    if app.config["SESSION_COOKIE_SECURE"]:
-        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-    return response
+@app.errorhandler(413)
+def too_large(_error):
+    flash("The photo must be 3 MB or smaller.", "error")
+    return redirect(request.referrer or url_for("home"))
+
+
+@app.route("/uploads/<path:name>")
+def uploaded_photo(name):
+    """Serve lot photos. Only names created by media.save_photo are allowed."""
+    if not media.safe_name(name):
+        abort(404)
+    return send_from_directory(app.config["UPLOAD_FOLDER"], name, max_age=86400)
 
 
 def parse_price_filter(raw_value, label):
@@ -284,6 +412,17 @@ def like_pattern(text):
     return f"%{escaped}%"
 
 
+PAGE_SIZE = 12
+# Sort options for the home page: label and a fixed ORDER BY (never built from user text).
+SORTS = {
+    "ending": ("Ending soonest", "closes_at, id"),
+    "newest": ("Newly listed", "id DESC"),
+    "price_asc": ("Price: low to high", "current_price, id"),
+    "price_desc": ("Price: high to low", "current_price DESC, id"),
+    "popular": ("Most bids", "bid_count DESC, closes_at"),
+}
+
+
 @app.route("/")
 def home():
     # Filter values come from the query string; defaults keep the old "active lots" page.
@@ -302,13 +441,38 @@ def home():
         min_price = max_price = None
 
     swaps_only = request.args.get("swaps") == "1"
+    category = request.args.get("category", "").strip().lower()
+    if category and category not in media.CATEGORIES:
+        flash("Unknown category; showing every category.", "error")
+        category = ""
+    timing = request.args.get("timing", "").strip().lower()
+    if timing not in ("", "express", "standard", "long_term"):
+        timing = ""
+    condition = request.args.get("condition", "").strip().lower()
+    if condition not in media.CONDITIONS:
+        condition = ""
+    sort = request.args.get("sort", "").strip().lower()
+    if sort not in SORTS:
+        sort = ""
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        page = 1
 
-    sql = ("SELECT id, title, current_price, closes_at, status, accepts_swaps, "
+    sql = ("SELECT id, title, current_price, closes_at, status, accepts_swaps, category, photo, seller_id, "
+           "item_condition, buy_now_price, "
+           "(SELECT COUNT(*) FROM bids WHERE bids.lot_id = lots.id) AS bid_count, "
            "EXISTS (SELECT 1 FROM swap_offers WHERE swap_offers.lot_id = lots.id "
            "AND swap_offers.status = 'accepted') AS swapped FROM lots WHERE 1 = 1")
     params = []
     if swaps_only:
         sql += " AND accepts_swaps = 1"
+    if category:
+        sql += " AND category = ?"
+        params.append(category)
+    if condition:
+        sql += " AND item_condition = ?"
+        params.append(condition)
     if status != "all":
         sql += " AND status = ?"
         params.append(status)
@@ -322,7 +486,10 @@ def home():
         sql += " AND title LIKE ? ESCAPE '\\'"
         params.append(like_pattern(query))
     # Soonest-closing first for live auctions; most recently closed first otherwise.
-    sql += " ORDER BY closes_at, id" if status == "active" else " ORDER BY closes_at DESC, id DESC"
+    if sort:
+        sql += " ORDER BY " + SORTS[sort][1]
+    else:
+        sql += " ORDER BY closes_at, id" if status == "active" else " ORDER BY closes_at DESC, id DESC"
     lots = get_db().execute(sql, params).fetchall()
 
     now = datetime.now(timezone.utc)
@@ -334,19 +501,32 @@ def home():
                 seconds = max(0, int((datetime.fromisoformat(lot["closes_at"]) - now).total_seconds()))
                 days, remainder = divmod(seconds, 86400)
                 hours, remainder = divmod(remainder, 3600)
-                remaining = f"{days}d {hours}h" if days else f"{hours}h {remainder // 60}m"
+                remaining = (_("{d}d {h}h left", d=days, h=hours) if days
+                             else _("{h}h {m}m left", h=hours, m=remainder // 60))
             except ValueError:
-                remaining = "time unavailable"
-        lot_rows.append({"lot": lot, "remaining": remaining})
+                remaining = _("Time unavailable")
+        # Time category from the teammate's auction_categories module: Express / Standard / Long-term.
+        timing_info = classify_auction(lot["closes_at"]) if lot["status"] == "active" else None
+        if timing and (timing_info is None or timing_info["code"] != timing):
+            continue
+        lot_rows.append({"lot": lot, "remaining": remaining, "timing": timing_info})
     filters = {
-        "status": status, "q": query, "swaps": swaps_only,
+        "status": status, "q": query, "swaps": swaps_only, "category": category, "timing": timing,
+        "condition": condition, "sort": sort,
         "min_price": request.args.get("min_price", "").strip() if min_price is not None else "",
         "max_price": request.args.get("max_price", "").strip() if max_price is not None else "",
     }
     is_filtered = (status != "active" or bool(query) or min_price is not None or max_price is not None
-                   or swaps_only)
+                   or swaps_only or bool(category) or bool(timing) or bool(condition))
+    total = len(lot_rows)
+    pages = max(1, math.ceil(total / PAGE_SIZE))
+    page = min(page, pages)
+    lot_rows = lot_rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+    counts = dict(get_db().execute("SELECT category, COUNT(*) FROM lots WHERE status = 'active' GROUP BY category"))
     return render_template("home.html", lots=lot_rows, filters=filters, statuses=LOT_STATUSES,
-                           is_filtered=is_filtered)
+                           is_filtered=is_filtered, category_counts=counts, total=total, page=page, pages=pages,
+                           sorts=SORTS,
+                           favorites=social.favorite_ids(get_db(), session.get("user_id")))
 
 
 @app.route("/register", methods=("GET", "POST"))
@@ -385,7 +565,7 @@ def register():
     return render_template("register.html")
 
 
-LOCKED_MESSAGE = "Too many failed attempts for this account. Wait 15 minutes and try again."
+LOCKED_MESSAGE = "Too many failed attempts. Wait 15 minutes or reset your password."
 IP_LIMIT_MESSAGE = "Too many failed sign-in attempts from your network. Wait 15 minutes and try again."
 
 
@@ -397,9 +577,12 @@ def abort_if_ip_limited():
 def start_session(user_id, method):
     """Log the user in with a brand-new cookie and server-side session (no session fixation)."""
     database = get_db()
+    lang = session.get("lang")
     session.clear()
     session["user_id"] = user_id
     session["sid"] = auth.create_session(database, user_id)
+    if lang:
+        session["lang"] = lang   # keep the chosen language after logging in
     auth.log_event(database, "login_success", user_id=user_id, details=method)
     database.commit()
 
@@ -408,18 +591,19 @@ def start_session(user_id, method):
 def login():
     if request.method == "POST":
         abort_if_ip_limited()
+        database = get_db()
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        database = get_db()
         ip = auth.client_ip()
-        # The attempt is counted before the password is checked; unknown emails are counted the same
-        # way as real ones, so the lock message does not reveal which accounts exist.
+        # The attempt is counted before the password is checked (see auth.py): 5 per email from one IP,
+        # 30 per email from all IPs, 20 per IP. Unknown emails are counted like real ones, so the
+        # pause does not reveal which accounts exist.
         attempt = auth.begin_attempt(database, email, ip, auth.is_known_device(database, email))
         if attempt is None:
             auth.log_event(database, "login_throttled", email=email)
             database.commit()
             flash(LOCKED_MESSAGE, "error")
-            return render_template("login.html")
+            return render_template("login.html"), 429
         user = database.execute(
             "SELECT id, password_hash, is_blocked, totp_enabled FROM users WHERE email = ?", (email,)
         ).fetchone()
@@ -430,7 +614,10 @@ def login():
                 auth.password_step_succeeded(database, attempt)
                 auth.log_event(database, "login_password_ok", user_id=user["id"], email=email)
                 database.commit()
+                lang = session.get("lang")
                 session.clear()
+                if lang:
+                    session["lang"] = lang
                 session["pending_2fa_user_id"] = user["id"]
                 session["pending_2fa_started"] = time.time()
                 return redirect(url_for("login_two_factor"))
@@ -469,7 +656,7 @@ def login_two_factor():
         if attempt is None:
             auth.log_event(database, "2fa_throttled", user_id=user_id)
             database.commit()
-            session.clear()
+            session.pop("pending_2fa_user_id", None)
             flash(LOCKED_MESSAGE, "error")
             return redirect(url_for("login"))
         method = twofactor.verify_second_factor(database, user, request.form.get("code", ""))
@@ -490,6 +677,88 @@ def login_two_factor():
     return render_template("login_2fa.html")
 
 
+RESET_LIFETIME = timedelta(minutes=30)
+# At most this many reset e-mails per address in 15 minutes, so the form cannot be used to flood a mailbox.
+RESET_EMAILS_PER_WINDOW = 3
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def reset_link(token):
+    """The reset link. It must not come from the request's Host header (password reset poisoning):
+    SITE_URL is used, or a trusted host list; without either, only a local development host is accepted."""
+    path = url_for("reset_password", token=token)
+    if app.config["SITE_URL"]:
+        return app.config["SITE_URL"] + path
+    if app.config.get("TRUSTED_HOSTS") or request.host.split(":")[0] in ("localhost", "127.0.0.1"):
+        return url_for("reset_password", token=token, _external=True)
+    return None
+
+
+@app.route("/forgot-password", methods=("GET", "POST"))
+def forgot_password():
+    if request.method == "POST":
+        database = get_db()
+        email = request.form.get("email", "").strip().lower()
+        user = database.execute("SELECT id FROM users WHERE email = ? AND is_blocked = 0", (email,)).fetchone()
+        recent = 0
+        if user:
+            # A link lives 30 minutes, so links created in the last 15 minutes expire after now + 15 minutes.
+            recent = database.execute(
+                "SELECT COUNT(*) FROM password_resets WHERE user_id = ? AND expires_at > ?",
+                (user["id"], (datetime.now(timezone.utc) + RESET_LIFETIME / 2).isoformat())).fetchone()[0]
+        if user and recent < RESET_EMAILS_PER_WINDOW:
+            token = secrets.token_urlsafe(32)
+            link = reset_link(token)
+            if link is None:
+                app.logger.error("Password reset not sent: set SITE_URL (or TRUSTED_HOSTS) on this server.")
+            else:
+                database.execute("INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                                 (token_hash(token), user["id"],
+                                  (datetime.now(timezone.utc) + RESET_LIFETIME).isoformat()))
+                auth.log_event(database, "password_reset_requested", user_id=user["id"])
+                database.commit()
+                mailer.send(email, "Reset your Mini Auction password",
+                            f"Open this link within 30 minutes to choose a new password:\n{link}\n\n"
+                            "If you did not ask for this, ignore this message.")
+        # Same answer either way, so the form does not reveal which emails have accounts.
+        flash("If that email has an account, a reset link is on its way. It works for 30 minutes.", "success")
+        return redirect(url_for("login"))
+    return render_template("forgot_password.html", mail_configured=bool(os.environ.get("MAIL_SERVER")))
+
+
+@app.route("/reset-password/<token>", methods=("GET", "POST"))
+def reset_password(token):
+    database = get_db()
+    row = database.execute("SELECT * FROM password_resets WHERE token_hash = ?", (token_hash(token),)).fetchone()
+    if row is None or row["used"] or datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+        flash("This reset link is invalid or has expired. Ask for a new one.", "error")
+        return redirect(url_for("forgot_password"))
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        if len(password) < 8:
+            flash("Password must be at least 8 characters.", "error")
+        else:
+            user_id = row["user_id"]
+            database.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                             (generate_password_hash(password), user_id))
+            database.execute("UPDATE password_resets SET used = 1 WHERE user_id = ?", (user_id,))
+            email = database.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()["email"]
+            # A new password ends every session and cancels known-device cookies (someone may have had
+            # the old password); earlier wrong passwords for this email no longer count.
+            auth.revoke_other_sessions(database, user_id)
+            database.execute("DELETE FROM login_failures WHERE email = ? AND kind = ?", (email, auth.PASSWORD))
+            notifications.create_notification(
+                database, user_id, "Your password was reset. If this was not you, contact an administrator now.")
+            auth.log_event(database, "password_reset", user_id=user_id)
+            database.commit()
+            flash("Password changed. You can log in now.", "success")
+            return redirect(url_for("login"))
+    return render_template("reset_password.html", token=token)
+
+
 @app.post("/logout")
 @login_required
 def logout():
@@ -498,7 +767,10 @@ def logout():
     auth.revoke_session(database, session.get("sid"))
     auth.log_event(database, "logout", user_id=session["user_id"])
     database.commit()
+    lang = session.get("lang")
     session.clear()
+    if lang:
+        session["lang"] = lang
     flash("You have been logged out.", "success")
     return redirect(url_for("home"))
 
@@ -538,18 +810,8 @@ def confirm_identity_or_flash(user, require_password=False, totp_only=False):
     if auth.ip_blocked(database, ip):
         flash(IP_LIMIT_MESSAGE, "error")
         return False
-    if require_password:
-        password_attempt = auth.begin_attempt(database, user["email"], ip)  # the password bucket
-        if password_attempt is None:
-            flash(LOCKED_MESSAGE, "error")
-            return False
-        if not check_password_hash(user["password_hash"], request.form.get("password", "")):
-            auth.log_event(database, "security_check_failed", user_id=user["id"], details="password")
-            database.commit()
-            flash("The password is not correct.", "error")
-            return False
-        auth.password_step_succeeded(database, password_attempt)
-        database.commit()
+    if require_password and not check_password_throttled(user, request.form.get("password", "")):
+        return False
     attempt = auth.begin_attempt(database, user["email"], ip, kind=auth.SECOND_FACTOR)
     if attempt is None:
         flash(LOCKED_MESSAGE, "error")
@@ -564,6 +826,40 @@ def confirm_identity_or_flash(user, require_password=False, totp_only=False):
         return False
     auth.attempt_succeeded(database, attempt, user["email"], ip)
     return True
+
+
+def check_password_throttled(user, password, wrong_message="The password is not correct."):
+    """Check the signed-in user's password with the same limit as the login page, so a stolen
+    session gives no extra guesses. Flashes and returns False when it is wrong or locked."""
+    database = get_db()
+    ip = auth.client_ip()
+    attempt = auth.begin_attempt(database, user["email"], ip)
+    if attempt is None:
+        flash(LOCKED_MESSAGE, "error")
+        return False
+    if not check_password_hash(user["password_hash"], password):
+        auth.log_event(database, "security_check_failed", user_id=user["id"], details="password")
+        database.commit()
+        flash(wrong_message, "error")
+        return False
+    auth.password_step_succeeded(database, attempt)
+    database.commit()
+    return True
+
+
+EVENT_LABELS = {
+    "account_created": "Account created", "login_password_ok": "Password accepted, waiting for the 2FA code",
+    "login_success": "Logged in", "login_failed": "Failed log-in", "2fa_failed": "Wrong 2FA code",
+    "2fa_throttled": "2FA paused after too many attempts", "recovery_code_used": "Recovery code used",
+    "logout": "Logged out", "password_reset_requested": "Password reset requested",
+    "password_reset": "Password reset", "password_changed": "Password changed",
+    "security_check_failed": "Failed security check", "2fa_enabled": "2FA turned on",
+    "2fa_disabled": "2FA turned off", "recovery_codes_regenerated": "New recovery codes",
+    "other_sessions_revoked": "Other sessions logged out", "admin_block_user": "Admin: user blocked",
+    "admin_unblock_user": "Admin: user unblocked", "admin_reset_2fa": "Admin: 2FA reset",
+    "admin_dismiss_report": "Admin: report dismissed", "admin_delete_lot": "Admin: lot deleted",
+}
+app.jinja_env.globals["event_label"] = lambda code: _(EVENT_LABELS[code]) if code in EVENT_LABELS else code
 
 
 @app.route("/account/security")
@@ -654,70 +950,129 @@ def revoke_other_sessions():
     count = auth.revoke_other_sessions(database, session["user_id"], session.get("sid"))
     auth.log_event(database, "other_sessions_revoked", user_id=session["user_id"], details=f"{count} session(s)")
     database.commit()
-    flash(f"Logged out of {count} other session{'' if count == 1 else 's'}.", "success")
+    flash("Logged out of all other sessions.", "success")
     return redirect(url_for("account_security"))
-
-
-def people_on_lot(database, user_ids, full_email_ids):
-    """How to show each person on a lot page: "Alex S." (or a masked email) for the public, the full
-    email only for the viewer and for the other side of a finished deal, who need to get in touch."""
-    user_ids = [uid for uid in set(user_ids) if uid is not None]
-    if not user_ids:
-        return {}
-    rows = database.execute(
-        f"SELECT id, first_name, last_name, email FROM users WHERE id IN ({','.join('?' * len(user_ids))})",
-        user_ids,
-    ).fetchall()
-    viewer = session.get("user_id")
-    people = {}
-    for row in rows:
-        if row["id"] in full_email_ids:
-            label = row["email"]
-        elif row["first_name"] and row["last_name"]:
-            label = f"{row['first_name']} {row['last_name'][:1]}."
-        else:
-            label = auth.mask_email(row["email"])
-        people[row["id"]] = f"{label} (you)" if row["id"] == viewer else label
-    return people
 
 
 @app.route("/lots/<int:lot_id>")
 def lot_detail(lot_id):
     database = get_db()
-    lot = database.execute("SELECT * FROM lots WHERE id = ?", (lot_id,)).fetchone()
+    lot = database.execute(
+        "SELECT lots.*, users.email AS seller_email, users.first_name AS seller_first, "
+        "users.last_name AS seller_last FROM lots "
+        "JOIN users ON lots.seller_id = users.id WHERE lots.id = ?", (lot_id,)
+    ).fetchone()
     if lot is None:
         return render_template("not_found.html"), 404
     bids = database.execute(
-        "SELECT id, bidder_id, amount, created_at FROM bids WHERE lot_id = ? ORDER BY amount DESC, id ASC", (lot_id,)
+        "SELECT bids.id, bids.amount, bids.created_at, bids.bidder_id, users.email AS bidder_email, "
+        "users.first_name AS bidder_first, users.last_name AS bidder_last FROM bids "
+        "JOIN users ON bids.bidder_id = users.id WHERE bids.lot_id = ? "
+        "ORDER BY bids.amount DESC, bids.id ASC", (lot_id,)
     ).fetchall()
     swap = swaps.accepted_offer(database, lot_id)
-    viewer = session.get("user_id")
     offers = my_offer = None
-    if viewer:
-        if lot["seller_id"] == viewer:
+    if session.get("user_id"):
+        if lot["seller_id"] == session["user_id"]:
             offers = swaps.offers_for_lot(database, lot_id)  # only the seller sees every offer
         else:
-            my_offer = swaps.latest_offer_by(database, lot_id, viewer)
-    winner_id = bids[0]["bidder_id"] if lot["status"] == "closed" and bids and not swap else None
-    # Full emails only where they are needed: your own, both sides of a finished sale or swap
-    # (so they can arrange the hand-over), and administrators. Everyone else sees "Alex S.".
-    deal_partner_id = winner_id or (swap["offerer_id"] if swap else None)
-    full_email_ids = {viewer}
-    if viewer and deal_partner_id and viewer in (lot["seller_id"], deal_partner_id):
-        full_email_ids |= {lot["seller_id"], deal_partner_id}
-    involved = [lot["seller_id"], winner_id] + [bid["bidder_id"] for bid in bids]
-    involved += [offer["offerer_id"] for offer in offers or []] + ([swap["offerer_id"]] if swap else [])
-    if viewer and admin_powers_allowed(
-            database.execute("SELECT role, totp_enabled FROM users WHERE id = ?", (viewer,)).fetchone()):
-        full_email_ids |= set(involved)  # same gate as the admin page: an admin without 2FA sees no more than anyone
-    people = people_on_lot(database, involved, full_email_ids)
+            my_offer = swaps.latest_offer_by(database, lot_id, session["user_id"])
+    winner = None
+    if lot["status"] == "closed" and bids and not swap:
+        winner = database.execute("SELECT id, email, first_name, last_name FROM users WHERE id = ?", (database.execute(
+            "SELECT bidder_id FROM bids WHERE lot_id = ? ORDER BY amount DESC, id ASC LIMIT 1", (lot_id,)
+        ).fetchone()[0],)).fetchone()
     deposit = None
-    if viewer:
+    if session.get("user_id"):
         deposit = database.execute("SELECT status, amount FROM deposits WHERE lot_id = ? AND user_id = ?",
-                                  (lot_id, viewer)).fetchone()
-    return render_template("lot_detail.html", lot=lot, bids=bids, winner=people.get(winner_id), deposit=deposit,
+                                  (lot_id, session["user_id"])).fetchone()
+    viewer_id = session.get("user_id")
+    # Count a view once per browser session, and never the seller's own visits.
+    seen = session.get("seen_lots", [])
+    if lot_id not in seen and viewer_id != lot["seller_id"]:
+        database.execute("UPDATE lots SET views = views + 1 WHERE id = ?", (lot_id,))
+        database.commit()
+        session["seen_lots"] = (seen + [lot_id])[-200:]
+    top = bidding.winning_bid(database, lot_id)
+    viewer_role = None
+    if viewer_id:
+        row = database.execute("SELECT role, totp_enabled FROM users WHERE id = ?", (viewer_id,)).fetchone()
+        viewer_role = row["role"] if row else None
+        if viewer_role == "admin" and not admin_powers_allowed(row):
+            # Same gate as the admin page: an admin without 2FA sees no more personal data than anyone.
+            viewer_role = "admin_without_2fa"
+    winner_id = social.lot_winner_id(database, lot)
+    return render_template("lot_detail.html", lot=lot, bids=bids, winner=winner, deposit=deposit,
+                           photos=media.lot_photos(database, lot_id),
+                           questions=database.execute(
+                               "SELECT lot_questions.*, users.first_name, users.last_name, users.email FROM lot_questions "
+                               "JOIN users ON users.id = lot_questions.asker_id WHERE lot_id = ? ORDER BY id",
+                               (lot_id,)).fetchall(),
+                           watchers=database.execute("SELECT COUNT(*) FROM favorites WHERE lot_id = ?",
+                                                     (lot_id,)).fetchone()[0],
+                           my_auto=bidding.auto_bid(database, lot_id, viewer_id) if viewer_id else None,
+                           leading=bool(top and viewer_id and top["bidder_id"] == viewer_id),
+                           buy_now_open=bidding.buy_now_available(database, lot),
+                           reserve_met=bool(top and lot["reserve_price"] and top["amount"] >= lot["reserve_price"]),
+                           winner_id=winner_id, viewer_role=viewer_role,
+                           already_reported=bool(viewer_id) and database.execute(
+                               "SELECT 1 FROM lot_reports WHERE lot_id = ? AND reporter_id = ?",
+                               (lot_id, viewer_id)).fetchone() is not None,
                            deposit_amount=wallet.deposit_amount(lot["start_price"]),
-                           swap=swap, offers=offers, my_offer=my_offer, people=people)
+                           swap=swap, offers=offers, my_offer=my_offer,
+                           is_favorite=bool(viewer_id) and social.is_favorite(database, viewer_id, lot_id),
+                           can_rate=social.can_rate(database, lot, viewer_id),
+                           rating=social.rating_for_lot(database, lot_id),
+                           seller_stats=social.seller_stats(database, lot["seller_id"]),
+                           payout=wallet.sale_payout(database, lot_id))
+
+
+@app.route("/lots/<int:lot_id>/live")
+def lot_live(lot_id):
+    """Small JSON snapshot the lot page polls, so the price and timer update without a reload."""
+    database = get_db()
+    lot = database.execute("SELECT id, status, current_price, bid_step, start_price, closes_at FROM lots "
+                           "WHERE id = ?", (lot_id,)).fetchone()
+    if lot is None:
+        abort(404)
+    bid_count = database.execute("SELECT COUNT(*) FROM bids WHERE lot_id = ?", (lot_id,)).fetchone()[0]
+    minimum = lot["current_price"] + lot["bid_step"] if bid_count else lot["start_price"]
+    return jsonify(status=lot["status"], current_price=round(lot["current_price"], 2), bid_count=bid_count,
+                   minimum_bid=round(minimum, 2), closes_at=lot["closes_at"])
+
+
+def parse_lot_extras(form, start_price):
+    """Condition, reserve price and Buy now price from the lot form. Raises ValueError with a message."""
+    condition = (form.get("item_condition") or "used").strip()
+    if condition not in media.CONDITIONS:
+        raise ValueError("Choose the item's condition from the list.")
+
+    def optional_price(name, label):
+        raw = (form.get(name) or "").strip()
+        if not raw:
+            return None
+        try:
+            value = round(float(raw), 2)
+        except ValueError:
+            raise ValueError(f"{label} must be a number.") from None
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{label} must be greater than zero.")
+        return value
+
+    reserve = optional_price("reserve_price", "Reserve price")
+    buy_now_price = optional_price("buy_now_price", "Buy now price")
+    if reserve is not None and reserve <= start_price:
+        raise ValueError("The reserve price must be higher than the starting price (or left empty).")
+    if buy_now_price is not None and buy_now_price <= start_price:
+        raise ValueError("The Buy now price must be higher than the starting price.")
+    if reserve is not None and buy_now_price is not None and buy_now_price < reserve:
+        raise ValueError("The Buy now price cannot be lower than the reserve price.")
+    return condition, reserve, buy_now_price
+
+
+def uploaded_files():
+    """Photos from the form: the 'photos' field (several files) and the older single 'photo' field."""
+    return request.files.getlist("photos") + request.files.getlist("photo")
 
 
 def parse_closing_time(value):
@@ -741,7 +1096,16 @@ def create_lot():
             bid_step = float(request.form.get("bid_step", ""))
         except (TypeError, ValueError):
             start_price = bid_step = 0
-        if not title:
+        try:
+            category = media.parse_category(request.form.get("category"))
+            photos = media.read_photos(uploaded_files())
+            condition, reserve, buy_now_price = parse_lot_extras(request.form, start_price if math.isfinite(start_price) else 0)
+            problem = None
+        except ValueError as error:
+            problem = str(error)
+        if problem:
+            flash(problem, "error")
+        elif not title:
             flash("Title is required.", "error")
         elif not description:
             flash("Description is required.", "error")
@@ -752,12 +1116,14 @@ def create_lot():
         elif closes_at <= datetime.now(timezone.utc):
             flash("Closing time must be in the future.", "error")
         else:
-            get_db().execute(
+            cursor = get_db().execute(
                 "INSERT INTO lots (seller_id, title, description, start_price, bid_step, current_price, closes_at, "
-                "accepts_swaps) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "accepts_swaps, category, item_condition, reserve_price, buy_now_price) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (session["user_id"], title, description, start_price, bid_step, start_price, closes_at.isoformat(),
-                 accepts_swaps),
+                 accepts_swaps, category, condition, reserve, buy_now_price),
             )
+            media.add_lot_photos(get_db(), cursor.lastrowid, photos, app.config["UPLOAD_FOLDER"])
             get_db().commit()
             flash("Lot created.", "success")
             return redirect(url_for("home"))
@@ -779,7 +1145,16 @@ def edit_lot(lot_id):
         description = request.form.get("description", "").strip()
         closing = parse_closing_time(request.form.get("closes_at"))
         accepts_swaps = 1 if request.form.get("accepts_swaps") else 0
-        if not title or not description:
+        try:
+            category = media.parse_category(request.form.get("category"))
+            photos = media.read_photos(uploaded_files())
+            problem = None
+        except ValueError as error:
+            problem = str(error)
+        remove_ids = {int(value) for value in request.form.getlist("remove_photos") if value.isdigit()}
+        if problem:
+            flash(problem, "error")
+        elif not title or not description:
             flash("Title and description are required.", "error")
         elif not closing or closing <= datetime.now(timezone.utc):
             flash("Closing time must be a valid future time.", "error")
@@ -788,18 +1163,36 @@ def edit_lot(lot_id):
                 price, step = float(request.form.get("start_price", "")), float(request.form.get("bid_step", ""))
             except (TypeError, ValueError):
                 price = step = 0
+            extras_error = None
+            if math.isfinite(price) and math.isfinite(step) and price > 0 and step > 0:
+                try:
+                    condition, reserve, buy_now_price = parse_lot_extras(request.form, price)
+                except ValueError as error:
+                    extras_error = str(error)
             if not math.isfinite(price) or not math.isfinite(step) or price <= 0 or step <= 0:
                 flash("Start price and bid step must be greater than zero.", "error")
+            elif extras_error:
+                flash(extras_error, "error")
             else:
-                get_db().execute(
+                database = get_db()
+                kept = len([row for row in media.lot_photos(database, lot_id) if row["id"] not in remove_ids])
+                if kept + len(photos) > media.MAX_PHOTOS:
+                    flash(f"A lot can have up to {media.MAX_PHOTOS} photos. Remove some before adding more.", "error")
+                    return render_template("new_lot.html", lot=lot, editing=True,
+                                           photos=media.lot_photos(database, lot_id))
+                database.execute(
                     "UPDATE lots SET title = ?, description = ?, start_price = ?, bid_step = ?, "
-                    "current_price = ?, closes_at = ?, accepts_swaps = ? WHERE id = ? AND seller_id = ?",
-                    (title, description, price, step, price, closing.isoformat(), accepts_swaps, lot_id,
-                     session["user_id"]),
+                    "current_price = ?, closes_at = ?, accepts_swaps = ?, category = ?, item_condition = ?, "
+                    "reserve_price = ?, buy_now_price = ? WHERE id = ? AND seller_id = ?",
+                    (title, description, price, step, price, closing.isoformat(), accepts_swaps, category,
+                     condition, reserve, buy_now_price, lot_id, session["user_id"]),
                 )
-                get_db().commit()
+                media.remove_lot_photos(database, lot_id, remove_ids, app.config["UPLOAD_FOLDER"])
+                media.add_lot_photos(database, lot_id, photos, app.config["UPLOAD_FOLDER"])
+                database.commit()
+                flash("Changes saved.", "success")
                 return redirect(url_for("my_lots"))
-    return render_template("new_lot.html", lot=lot, editing=True)
+    return render_template("new_lot.html", lot=lot, editing=True, photos=media.lot_photos(get_db(), lot_id))
 
 
 @app.post("/lots/<int:lot_id>/cancel")
@@ -812,6 +1205,7 @@ def cancel_lot(lot_id):
     try:
         database.execute("BEGIN IMMEDIATE")
         wallet.remove_lot_deposits(database, lot, "Lot cancelled")
+        media.remove_lot_photos(database, lot_id, None, app.config["UPLOAD_FOLDER"])
         swaps.remove_lot_offers(database, lot, "Lot cancelled")
         database.execute("DELETE FROM lots WHERE id = ? AND seller_id = ?", (lot_id, session["user_id"]))
         database.commit()
@@ -835,6 +1229,16 @@ def place_bid(lot_id):
     except (TypeError, ValueError):
         flash("Bid amount must be a valid number greater than zero.", "error")
         return redirect(url_for("lot_detail", lot_id=lot_id))
+    raw_max = request.form.get("max_amount", "").strip()
+    max_amount = None
+    if raw_max:
+        try:
+            max_amount = round(float(raw_max), 2)
+            if not math.isfinite(max_amount) or max_amount <= 0:
+                raise ValueError
+        except ValueError:
+            flash("The automatic maximum must be a number greater than zero.", "error")
+            return redirect(url_for("lot_detail", lot_id=lot_id))
     database = get_db()
     try:
         database.execute("BEGIN IMMEDIATE")
@@ -849,27 +1253,18 @@ def place_bid(lot_id):
             raise ValueError("Bidding has closed for this lot.")
         if not database.execute("SELECT 1 FROM deposits WHERE lot_id = ? AND user_id = ? AND status = 'held'",
                                 (lot_id, session["user_id"])).fetchone():
-            raise ValueError(f"Pay the {wallet.deposit_amount(lot['start_price']):.2f} deposit before bidding on this lot.")
-        previous = winning_bid(database, lot_id)
-        minimum = lot["current_price"] + lot["bid_step"] if previous else lot["start_price"]
-        if amount < minimum:
-            raise ValueError(f"Bid must be at least {minimum:.2f}.")
-        # The held amount must cover the bidder's entire current maximum bid.
-        # Both reserve changes and the bid are protected by BEGIN IMMEDIATE.
-        wallet.reserve_bid(database, session["user_id"], lot, amount)
-        if previous and previous["bidder_id"] != session["user_id"]:
-            wallet.release_bid_reserve(database, lot, previous["bidder_id"])
-        database.execute("INSERT INTO bids (lot_id, bidder_id, amount) VALUES (?, ?, ?)",
-                         (lot_id, session["user_id"], amount))
-        closes_at = datetime.fromisoformat(lot["closes_at"])
-        extended = closes_at - datetime.now(timezone.utc) <= SOFT_CLOSE_WINDOW
-        new_closes_at = (closes_at + SOFT_CLOSE_EXTENSION) if extended else closes_at
-        database.execute("UPDATE lots SET current_price = ?, closes_at = ? WHERE id = ?",
-                         (amount, new_closes_at.isoformat(), lot_id))
-        notifications.notify_outbid(database, previous, session["user_id"], lot, amount)
+            raise ValueError(f"Pay the {money(wallet.deposit_amount(lot['start_price']))} deposit before bidding on this lot.")
+        result = bidding.place_bid(database, lot, session["user_id"], amount, max_amount)
         database.commit()
-        flash("Your bid was placed. The auction was extended by 2 minutes." if extended
-              else "Your bid was placed.", "success")
+        if result["outbid_by_auto"]:
+            flash(f"Your bid was placed, but another bidder's automatic bid is higher. The current bid is "
+                  f"{money(result['price'])}.", "error")
+        elif result["extended"]:
+            flash("Your bid was placed. The auction was extended by 2 minutes.", "success")
+        elif max_amount is not None:
+            flash(f"Your bid was placed. We will bid for you up to {money(max_amount)}.", "success")
+        else:
+            flash("Your bid was placed.", "success")
     except ValueError as error:
         database.rollback()
         flash(str(error), "error")
@@ -877,6 +1272,171 @@ def place_bid(lot_id):
         database.rollback()
         flash("We could not place your bid. Please try again.", "error")
     return redirect(url_for("lot_detail", lot_id=lot_id))
+
+
+@app.post("/lots/<int:lot_id>/buy-now")
+@user_required
+def buy_now(lot_id):
+    database = get_db()
+    try:
+        database.execute("BEGIN IMMEDIATE")
+        lot = database.execute("SELECT * FROM lots WHERE id = ?", (lot_id,)).fetchone()
+        if not lot:
+            raise ValueError("This lot does not exist.")
+        if lot["status"] != "active" or datetime.fromisoformat(lot["closes_at"]) <= datetime.now(timezone.utc):
+            raise ValueError("This lot is not active.")
+        if lot["seller_id"] == session["user_id"]:
+            raise ValueError("You cannot buy your own lot.")
+        price = bidding.buy_now(database, lot, session["user_id"])
+        database.commit()
+        flash(f"You bought '{lot['title']}' for {money(price)}. Arrange the hand-over with the seller.", "success")
+    except ValueError as error:
+        database.rollback()
+        flash(str(error), "error")
+    except sqlite3.Error:
+        database.rollback()
+        flash("We could not complete the purchase. Please try again.", "error")
+    return redirect(url_for("lot_detail", lot_id=lot_id))
+
+
+@app.post("/lots/<int:lot_id>/questions")
+@user_required
+def ask_question(lot_id):
+    database = get_db()
+    lot = database.execute("SELECT * FROM lots WHERE id = ?", (lot_id,)).fetchone()
+    if lot is None:
+        abort(404)
+    text = request.form.get("question", "").strip()
+    if lot["seller_id"] == session["user_id"]:
+        flash("You cannot ask a question about your own lot.", "error")
+    elif lot["status"] != "active":
+        flash("Questions can only be asked while the auction is live.", "error")
+    elif not text or len(text) > 500:
+        flash("Write a question of up to 500 characters.", "error")
+    else:
+        database.execute("INSERT INTO lot_questions (lot_id, asker_id, question) VALUES (?, ?, ?)",
+                         (lot_id, session["user_id"], text))
+        notifications.create_notification(database, lot["seller_id"], f"New question about '{lot['title']}': {text[:80]}",
+                                          lot_id=lot_id)
+        database.commit()
+        flash("Your question was sent to the seller.", "success")
+    return redirect(url_for("lot_detail", lot_id=lot_id) + "#questions")
+
+
+@app.post("/questions/<int:question_id>/answer")
+@user_required
+def answer_question(question_id):
+    database = get_db()
+    question = database.execute("SELECT lot_questions.*, lots.seller_id, lots.title FROM lot_questions "
+                                "JOIN lots ON lots.id = lot_questions.lot_id WHERE lot_questions.id = ?",
+                                (question_id,)).fetchone()
+    if question is None:
+        abort(404)
+    if question["seller_id"] != session["user_id"]:
+        abort(403, description="Only the seller can answer questions about this lot.")
+    text = request.form.get("answer", "").strip()
+    if not text or len(text) > 1000:
+        flash("Write an answer of up to 1000 characters.", "error")
+    else:
+        database.execute("UPDATE lot_questions SET answer = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
+                         (text, question_id))
+        notifications.create_notification(database, question["asker_id"],
+                                          f"The seller answered your question about '{question['title']}'.",
+                                          lot_id=question["lot_id"])
+        database.commit()
+        flash("Answer published.", "success")
+    return redirect(url_for("lot_detail", lot_id=question["lot_id"]) + "#questions")
+
+
+DEAL_STEPS = {"sent": ("pending", "seller"), "received": ("sent", "buyer")}
+
+
+@app.post("/lots/<int:lot_id>/deal")
+@user_required
+def update_deal(lot_id):
+    """Seller marks the item as handed over, then the buyer confirms they received it."""
+    database = get_db()
+    lot = database.execute("SELECT * FROM lots WHERE id = ?", (lot_id,)).fetchone()
+    if lot is None:
+        abort(404)
+    step = request.form.get("step")
+    if step not in DEAL_STEPS:
+        abort(400, description="Unknown deal step.")
+    required_status, who = DEAL_STEPS[step]
+    buyer = social.lot_winner_id(database, lot)
+    actor = lot["seller_id"] if who == "seller" else buyer
+    if session["user_id"] != actor:
+        abort(403, description="Only the seller can mark an item as sent, and only the buyer can confirm receipt.")
+    if lot["deal_status"] != required_status:
+        flash("This step is not available right now.", "error")
+        return redirect(url_for("lot_detail", lot_id=lot_id))
+    database.execute("UPDATE lots SET deal_status = ? WHERE id = ?", (step, lot_id))
+    if step == "sent":
+        notifications.create_notification(database, buyer, f"The seller marked '{lot['title']}' as handed over. "
+                                          "Confirm when you have it.", lot_id=lot_id)
+        flash("Marked as handed over. The buyer will be asked to confirm.", "success")
+    else:
+        notifications.create_notification(database, lot["seller_id"],
+                                          f"The buyer confirmed receiving '{lot['title']}'.", lot_id=lot_id)
+        flash("Thanks for confirming. You can now rate the seller.", "success")
+    database.commit()
+    return redirect(url_for("lot_detail", lot_id=lot_id))
+
+
+REPORT_REASONS = {
+    "prohibited": "Prohibited item",
+    "fake": "Fake or misleading",
+    "wrong_category": "Wrong category",
+    "offensive": "Offensive content",
+    "other": "Something else",
+}
+app.jinja_env.globals["report_reasons"] = REPORT_REASONS
+
+
+@app.post("/lots/<int:lot_id>/report")
+@user_required
+def report_lot(lot_id):
+    database = get_db()
+    lot = database.execute("SELECT * FROM lots WHERE id = ?", (lot_id,)).fetchone()
+    if lot is None:
+        abort(404)
+    reason = request.form.get("reason", "")
+    details = request.form.get("details", "").strip()[:500]
+    if lot["seller_id"] == session["user_id"]:
+        flash("You cannot report your own lot.", "error")
+    elif reason not in REPORT_REASONS:
+        flash("Choose a reason for the report.", "error")
+    else:
+        try:
+            database.execute("INSERT INTO lot_reports (lot_id, reporter_id, reason, details) VALUES (?, ?, ?, ?)",
+                             (lot_id, session["user_id"], reason, details or None))
+            database.commit()
+            flash("Thanks. An administrator will review this lot.", "success")
+        except sqlite3.IntegrityError:
+            database.rollback()
+            flash("You have already reported this lot.", "error")
+    return redirect(url_for("lot_detail", lot_id=lot_id))
+
+
+REMINDER_WINDOW = timedelta(hours=1)
+
+
+def send_ending_soon_reminders(database):
+    """One reminder per user and lot when a lot they saved or bid on has under an hour left."""
+    now = datetime.now(timezone.utc)
+    rows = database.execute(
+        "SELECT lots.id, lots.title, people.user_id FROM lots JOIN ("
+        "  SELECT lot_id, user_id FROM favorites UNION SELECT lot_id, bidder_id FROM bids) AS people "
+        "ON people.lot_id = lots.id WHERE lots.status = 'active' AND lots.closes_at > ? AND lots.closes_at <= ? "
+        "AND people.user_id <> lots.seller_id AND NOT EXISTS (SELECT 1 FROM lot_reminders r "
+        "  WHERE r.lot_id = lots.id AND r.user_id = people.user_id)",
+        (now.isoformat(), (now + REMINDER_WINDOW).isoformat())).fetchall()
+    for row in rows:
+        database.execute("INSERT OR IGNORE INTO lot_reminders (lot_id, user_id) VALUES (?, ?)", (row["id"], row["user_id"]))
+        notifications.create_notification(database, row["user_id"], f"'{row['title']}' ends in less than an hour.",
+                                          lot_id=row["id"])
+    if rows:
+        database.commit()
 
 
 @app.route("/my-lots")
@@ -1053,7 +1613,7 @@ def top_up():
     except (TypeError, ValueError):
         amount = 0
     if not math.isfinite(amount) or amount <= 0 or amount > wallet.MAX_TOP_UP:
-        flash(f"Enter an amount greater than zero and at most {wallet.MAX_TOP_UP:.2f}.", "error")
+        flash(f"Enter an amount greater than zero and at most {money(wallet.MAX_TOP_UP)}.", "error")
         return redirect(url_for("wallet_page"))
     database = get_db()
     try:
@@ -1064,7 +1624,7 @@ def top_up():
         database.rollback()
         flash("We could not update your wallet. Please try again.", "error")
         return redirect(url_for("wallet_page"))
-    flash(f"Added {amount:.2f} to your wallet. New balance: {balance:.2f}.", "success")
+    flash(f"Added {money(amount)} to your wallet. New balance: {money(balance)}.", "success")
     return redirect(url_for("wallet_page"))
 
 
@@ -1083,7 +1643,7 @@ def pay_deposit(lot_id):
             raise ValueError("You cannot pay a deposit on your own lot.")
         amount = wallet.pay_deposit(database, session["user_id"], lot)
         database.commit()
-        flash(f"Deposit of {amount:.2f} paid. You can now bid on this lot.", "success")
+        flash(f"Deposit of {money(amount)} paid. You can now bid on this lot.", "success")
     except ValueError as error:
         database.rollback()
         flash(str(error), "error")
@@ -1091,6 +1651,76 @@ def pay_deposit(lot_id):
         database.rollback()
         flash("We could not take the deposit. Please try again.", "error")
     return redirect(url_for("lot_detail", lot_id=lot_id))
+
+
+@app.route("/profile", methods=("GET", "POST"))
+@login_required
+def profile():
+    """The signed-in member's own page: identity, activity, recent lots and bids, and account settings."""
+    database = get_db()
+    me = database.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()
+    if request.method == "POST":
+        action = request.form.get("action")
+        if action == "name":
+            first = request.form.get("first_name", "").strip()
+            last = request.form.get("last_name", "").strip()
+            if not first or not last:
+                flash("Enter your first and last name.", "error")
+            elif len(first) > 100 or len(last) > 100:
+                flash("Name fields must be 100 characters or fewer.", "error")
+            else:
+                database.execute("UPDATE users SET first_name = ?, last_name = ? WHERE id = ?", (first, last, me["id"]))
+                database.commit()
+                flash("Profile updated.", "success")
+        elif action == "password":
+            current, new = request.form.get("current_password", ""), request.form.get("new_password", "")
+            if len(new) < 8:
+                flash("The new password must be at least 8 characters.", "error")
+            # Throttled like the login page, so a stolen session gives no extra password guesses.
+            elif check_password_throttled(me, current, "Your current password is not correct."):
+                database.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                                 (generate_password_hash(new), me["id"]))
+                # Other devices (maybe someone who knew the old password) are logged out.
+                auth.revoke_other_sessions(database, me["id"], session.get("sid"))
+                auth.log_event(database, "password_changed", user_id=me["id"])
+                database.commit()
+                flash("Password changed. Your other sessions were logged out.", "success")
+        else:
+            abort(400, description="Unknown profile action.")
+        return redirect(url_for("profile") + ("#security" if action == "password" else "#settings"))
+
+    def count(sql):
+        return database.execute(sql, (me["id"],)).fetchone()[0]
+
+    won_sql = ("SELECT COUNT(*) FROM lots WHERE status = 'closed' AND "
+               "(SELECT bidder_id FROM bids WHERE bids.lot_id = lots.id ORDER BY amount DESC, id ASC LIMIT 1) = ? "
+               "AND NOT EXISTS (SELECT 1 FROM swap_offers WHERE swap_offers.lot_id = lots.id "
+               "AND swap_offers.status = 'accepted')")
+    stats = {
+        "lots": count("SELECT COUNT(*) FROM lots WHERE seller_id = ?"),
+        "active_lots": count("SELECT COUNT(*) FROM lots WHERE seller_id = ? AND status = 'active'"),
+        "sold": count("SELECT COUNT(*) FROM lots WHERE seller_id = ? AND status = 'closed'"),
+        "bids": count("SELECT COUNT(*) FROM bids WHERE bidder_id = ?"),
+        "bid_lots": count("SELECT COUNT(DISTINCT lot_id) FROM bids WHERE bidder_id = ?"),
+        "won": count(won_sql),
+        "swaps": count("SELECT COUNT(*) FROM swap_offers WHERE offerer_id = ?"),
+        "unread": notifications.unread_count(database, me["id"]),
+        "favorites": count("SELECT COUNT(*) FROM favorites WHERE user_id = ?"),
+        "earned": round(database.execute("SELECT COALESCE(SUM(amount), 0) FROM wallet_transactions "
+                                         "WHERE user_id = ? AND kind = 'sale_payout'", (me["id"],)).fetchone()[0], 2),
+    }
+    rating = social.seller_stats(database, me["id"])
+    held_total = wallet.user_deposits(database, me["id"])[1] if me["role"] == "user" else 0
+    recent_lots = database.execute(
+        "SELECT id, title, status, current_price, closes_at, photo FROM lots WHERE seller_id = ? ORDER BY id DESC LIMIT 4",
+        (me["id"],)).fetchall()
+    recent_bids = database.execute(
+        "SELECT lots.id, lots.title, lots.status, lots.photo, MAX(bids.amount) AS my_bid, lots.current_price "
+        "FROM bids JOIN lots ON lots.id = bids.lot_id WHERE bids.bidder_id = ? "
+        "GROUP BY lots.id ORDER BY MAX(bids.id) DESC LIMIT 4", (me["id"],)).fetchall()
+    return render_template("profile.html", me=me, stats=stats, held_total=held_total,
+                           recent_lots=recent_lots, recent_bids=recent_bids, rating=rating,
+                           reviews=social.seller_reviews(database, me["id"], limit=3))
 
 
 @app.route("/admin", methods=("GET", "POST"))
@@ -1124,10 +1754,16 @@ def admin():
                         "Turn it on again on the Security page.")
                     auth.log_event(database, "admin_reset_2fa", user_id=session["user_id"],
                                    details=f"target user {user_id}")
+            elif action == "dismiss_report":
+                report_id = int(request.form.get("report_id", ""))
+                database.execute("UPDATE lot_reports SET status = 'dismissed' WHERE id = ?", (report_id,))
+                auth.log_event(database, "admin_dismiss_report", user_id=session["user_id"],
+                               details=f"report {report_id}")
             elif action == "delete_lot":
                 lot_id = int(request.form.get("lot_id", ""))
-                lot = database.execute("SELECT id, title FROM lots WHERE id = ?", (lot_id,)).fetchone()
+                lot = database.execute("SELECT id, title, photo FROM lots WHERE id = ?", (lot_id,)).fetchone()
                 if lot:
+                    media.remove_lot_photos(database, lot_id, None, app.config["UPLOAD_FOLDER"])
                     # Refund held deposits and clear deposit rows so the lot can be removed.
                     wallet.remove_lot_deposits(database, lot, "Lot removed")
                     swaps.remove_lot_offers(database, lot, "Lot removed")
@@ -1143,15 +1779,132 @@ def admin():
         flash("Admin action completed.", "success")
         return redirect(url_for("admin"))
     users = database.execute(
-        "SELECT id, email, is_blocked, totp_enabled FROM users WHERE role = 'user' ORDER BY id").fetchall()
-    lots = database.execute("SELECT id, title, status FROM lots ORDER BY id").fetchall()
+        "SELECT id, email, first_name, last_name, is_blocked, balance, totp_enabled FROM users "
+        "WHERE role = 'user' ORDER BY id").fetchall()
     events = database.execute(
         "SELECT security_events.*, users.email AS user_email FROM security_events "
         "LEFT JOIN users ON users.id = security_events.user_id ORDER BY security_events.id DESC LIMIT 50").fetchall()
-    return render_template("admin.html", users=users, lots=lots, events=events)
+    lots = database.execute("SELECT id, title, status, category, photo, current_price FROM lots ORDER BY id").fetchall()
+    reports = database.execute(
+        "SELECT lot_reports.*, lots.title, users.email AS reporter_email FROM lot_reports "
+        "JOIN lots ON lots.id = lot_reports.lot_id JOIN users ON users.id = lot_reports.reporter_id "
+        "WHERE lot_reports.status = 'open' ORDER BY lot_reports.id DESC").fetchall()
+    return render_template("admin.html", users=users, lots=lots, stats=admin_stats(database), reports=reports,
+                           events=events)
+
+
+def admin_stats(database):
+    """Numbers for the admin dashboard, including a check that every balance matches its history."""
+    one = lambda sql, params=(): database.execute(sql, params).fetchone()[0] or 0
+    by_status = dict(database.execute("SELECT status, COUNT(*) FROM lots GROUP BY status").fetchall())
+    mismatched = database.execute(
+        "SELECT users.email, users.balance, COALESCE(SUM(wallet_transactions.amount), 0) AS history "
+        "FROM users LEFT JOIN wallet_transactions ON wallet_transactions.user_id = users.id "
+        "WHERE users.role = 'user' GROUP BY users.id "
+        "HAVING ABS(users.balance - COALESCE(SUM(wallet_transactions.amount), 0)) > 0.005").fetchall()
+    return {
+        "users": one("SELECT COUNT(*) FROM users WHERE role = 'user'"),
+        "blocked": one("SELECT COUNT(*) FROM users WHERE role = 'user' AND is_blocked = 1"),
+        "lots": sum(by_status.values()),
+        "by_status": by_status,
+        "swapped": one("SELECT COUNT(*) FROM swap_offers WHERE status = 'accepted'"),
+        "bids": one("SELECT COUNT(*) FROM bids"),
+        "sales_volume": round(one("SELECT SUM(amount) FROM wallet_transactions WHERE kind = 'sale_payout'"), 2),
+        "held": round(one("SELECT SUM(amount) FROM deposits WHERE status = 'held'"), 2),
+        "wallet_total": round(one("SELECT SUM(balance) FROM users WHERE role = 'user'"), 2),
+        "by_category": database.execute(
+            "SELECT category, COUNT(*) AS total, SUM(status = 'active') AS live FROM lots "
+            "GROUP BY category ORDER BY total DESC").fetchall(),
+        "top_sellers": database.execute(
+            "SELECT users.id, users.email, users.first_name, users.last_name, COUNT(*) AS sales, "
+            "SUM(wallet_transactions.amount) AS volume FROM wallet_transactions "
+            "JOIN users ON users.id = wallet_transactions.user_id WHERE wallet_transactions.kind = 'sale_payout' "
+            "GROUP BY users.id ORDER BY volume DESC LIMIT 5").fetchall(),
+        "ledger_problems": mismatched,
+    }
+
+
+@app.post("/lots/<int:lot_id>/favorite")
+@user_required
+def toggle_favorite(lot_id):
+    database = get_db()
+    if database.execute("SELECT 1 FROM lots WHERE id = ?", (lot_id,)).fetchone() is None:
+        abort(404)
+    saved = social.toggle_favorite(database, session["user_id"], lot_id)
+    database.commit()
+    flash("Saved to your favorites." if saved else "Removed from your favorites.", "success")
+    target = request.form.get("next", "")
+    # Only local paths, so the form cannot redirect to another site.
+    return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("lot_detail", lot_id=lot_id))
+
+
+@app.route("/favorites")
+@user_required
+def favorites():
+    rows = get_db().execute(
+        "SELECT lots.*, (SELECT COUNT(*) FROM bids WHERE bids.lot_id = lots.id) AS bid_count, "
+        "EXISTS (SELECT 1 FROM swap_offers WHERE swap_offers.lot_id = lots.id AND swap_offers.status = 'accepted') "
+        "AS swapped FROM favorites JOIN lots ON lots.id = favorites.lot_id WHERE favorites.user_id = ? "
+        "ORDER BY lots.status = 'active' DESC, favorites.created_at DESC", (session["user_id"],)).fetchall()
+    return render_template("favorites.html", lots=rows)
+
+
+@app.post("/lots/<int:lot_id>/rate")
+@user_required
+def rate_seller(lot_id):
+    database = get_db()
+    lot = database.execute("SELECT * FROM lots WHERE id = ?", (lot_id,)).fetchone()
+    if lot is None:
+        abort(404)
+    try:
+        social.add_rating(database, lot, session["user_id"], request.form.get("stars"), request.form.get("comment"))
+        database.commit()
+        flash("Thanks, your review was published.", "success")
+    except ValueError as error:
+        database.rollback()
+        flash(str(error), "error")
+    except sqlite3.IntegrityError:
+        database.rollback()
+        flash("This lot has already been rated.", "error")
+    return redirect(url_for("lot_detail", lot_id=lot_id) + "#review")
+
+
+@app.route("/users/<int:user_id>")
+def seller_page(user_id):
+    """Public seller page: name (never the email), rating, sold count, live lots and reviews."""
+    database = get_db()
+    seller = database.execute("SELECT id, first_name, last_name, email, created_at FROM users "
+                              "WHERE id = ? AND role = 'user'", (user_id,)).fetchone()
+    if seller is None:
+        abort(404)
+    lots = database.execute(
+        "SELECT lots.*, (SELECT COUNT(*) FROM bids WHERE bids.lot_id = lots.id) AS bid_count, 0 AS swapped "
+        "FROM lots WHERE seller_id = ? AND status = 'active' ORDER BY closes_at", (user_id,)).fetchall()
+    return render_template("seller.html", seller=seller, lots=lots, stats=social.seller_stats(database, user_id),
+                           reviews=social.seller_reviews(database, user_id),
+                           favorites=social.favorite_ids(database, session.get("user_id")))
+
+
+@app.route("/my-sales")
+@user_required
+def my_sales():
+    rows = get_db().execute(
+        "SELECT lots.*, "
+        "(SELECT amount FROM bids WHERE bids.lot_id = lots.id ORDER BY amount DESC, id ASC LIMIT 1) AS final_bid, "
+        "(SELECT users.email FROM bids JOIN users ON users.id = bids.bidder_id WHERE bids.lot_id = lots.id "
+        " ORDER BY bids.amount DESC, bids.id ASC LIMIT 1) AS buyer_email, "
+        "(SELECT SUM(amount) FROM wallet_transactions WHERE wallet_transactions.lot_id = lots.id "
+        " AND kind = 'sale_payout') AS payout, "
+        "(SELECT item_title FROM swap_offers WHERE swap_offers.lot_id = lots.id AND status = 'accepted') AS swap_item, "
+        "(SELECT stars FROM seller_ratings WHERE seller_ratings.lot_id = lots.id) AS stars, "
+        "(SELECT MAX(amount) FROM bids WHERE bids.lot_id = lots.id) AS top_bid "
+        "FROM lots WHERE seller_id = ? AND status IN ('closed', 'unsold') ORDER BY closes_at DESC",
+        (session["user_id"],)).fetchall()
+    total = round(sum(row["payout"] or 0 for row in rows), 2)
+    return render_template("my_sales.html", sales=rows, total=total)
 
 
 if __name__ == "__main__":
     init_db()
-    # The Werkzeug debugger runs arbitrary Python from the browser, so it is opt-in (FLASK_DEBUG=1), never default.
+    # Debug mode shows code in the browser on errors, so it is off unless FLASK_DEBUG=1 is set.
     app.run(debug=os.environ.get("FLASK_DEBUG") == "1")

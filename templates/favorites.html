@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import card with context %}
+{% block title %}{{ _("Favorites | Mini Auction") }}{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>{{ _("Favorites") }}</h1><p class="muted">{{ _("Lots you saved to come back to. Live ones come first.") }}</p></div></header>
+{% if lots %}
+<div class="cards">{% for lot in lots %}{{ card(lot, saved=True, show_heart=True) }}{% endfor %}</div>
+{% else %}
+<div class="empty-state">
+  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.3-9.3C1.4 7.8 3.6 4.5 7 4.5c2 0 3.5 1.1 5 3 1.5-1.9 3-3 5-3 3.4 0 5.6 3.3 4.3 6.7-1.8 4.7-9.3 9.3-9.3 9.3Z"/></svg>
+  <h3>{{ _("No favorites yet") }}</h3><p>{{ _("Tap the heart on any lot to keep it here.") }}</p><a class="button" href="{{ url_for('home') }}">{{ _("Explore lots") }}</a>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,73 +1,286 @@
 {% extends "base.html" %}
-{% block title %}{{ lot['title'] }} | Mini Auction{% endblock %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import heart with context %}
+{% block title %}{{ lot['title'] }} {{ _("| Mini Auction") }}{% endblock %}
 {% block content %}
-<div class="lot-detail">
-  <div class="detail-art" aria-hidden="true"><span>{{ lot['title'][:1] }}</span></div>
-  <section class="detail-copy">
-    <span class="tag">{{ 'swapped' if swap else lot['status'] }} auction</span>{% if lot['accepts_swaps'] and lot['status'] == 'active' %} <span class="tag swap-tag">Accepts item swaps</span>{% endif %}
-    <h1>{{ lot['title'] }}</h1>
-    <p class="detail-description">{{ lot['description'] }}</p>
-    <div class="detail-meta"><span>Seller · {{ people[lot['seller_id']] }}</span><span>Closes · {{ lot['closes_at'] }} UTC</span></div>
-    <div class="detail-price"><span class="price-label">Current bid</span><strong class="price">{{ "%.2f"|format(lot['current_price']) }}</strong></div>
-    {% if lot['status'] in ('closed', 'unsold') %}
-      {% if swap %}<p>This lot was swapped for <strong>{{ swap['item_title'] }}</strong> offered by {{ people[swap['offerer_id']] }}. It ended without a bidding winner.</p>
-      {% elif winner %}<p>Winner: <strong>{{ winner }}</strong> · Final price <strong>{{ "%.2f"|format(lot['current_price']) }}</strong></p>
-      {% else %}<p>This lot closed without bids.</p>{% endif %}
-    {% endif %}
-    {% if current_user and current_user['role'] == 'user' and lot['status'] == 'active' and lot['seller_id'] != current_user['id'] %}
-    {% if deposit and deposit['status'] == 'held' %}
-    <p class="status-text">{{ "%.2f"|format(deposit['amount']) }} is held for this lot. Before each bid, your held amount must cover the full bid; any increase comes from your available wallet balance. If another bidder outbids you, the excess reserve is returned. This is not an automatic penalty.</p>
-    <form method="post" action="{{ url_for('place_bid', lot_id=lot['id']) }}" class="form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label>Your bid <input type="number" name="amount" min="0.01" step="0.01" required></label>
-      <button type="submit">Place your bid <span aria-hidden="true">↗</span></button>
-    </form>
-    {% else %}
-    <form method="post" action="{{ url_for('pay_deposit', lot_id=lot['id']) }}" class="form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <p class="status-text">To bid, first pay an entry deposit of {{ "%.2f"|format(deposit_amount) }} (10% of the start price). Before a bid is accepted, your held funds must cover the full bid. Wallet balance: {{ "%.2f"|format(current_user['balance']) }} · <a href="{{ url_for('wallet_page') }}">Top up</a></p>
-      <button type="submit">Pay deposit {{ "%.2f"|format(deposit_amount) }}</button>
-    </form>
-    {% endif %}
-    {% endif %}
-    {% if current_user and current_user['role'] == 'user' and lot['status'] == 'active' and lot['accepts_swaps'] and lot['seller_id'] != current_user['id'] %}
-    {% if my_offer and my_offer['status'] == 'pending' %}
-    <div class="swap-box">
-      <strong>Your swap offer is waiting for the seller</strong>
-      <p class="status-text">{{ my_offer['item_title'] }}{% if my_offer['estimated_value'] %} · estimated value {{ "%.2f"|format(my_offer['estimated_value']) }}{% endif %}</p>
-      <form class="inline" method="post" action="{{ url_for('withdraw_swap', offer_id=my_offer['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Withdraw offer</button></form>
+{% set has_bids = bids|length > 0 %}
+{% set min_next = (lot['current_price'] + lot['bid_step']) if has_bids else lot['start_price'] %}
+{% set is_user = current_user and current_user['role'] == 'user' %}
+{% set is_seller = current_user and lot['seller_id'] == current_user['id'] %}
+{% set seller_name = (lot['seller_first'] ~ ' ' ~ (lot['seller_last'] or '')).strip() if lot['seller_first'] else (lot['seller_email']|mask_email) %}
+{% set is_admin = viewer_role == 'admin' %}
+{% set is_winner = current_user and winner_id == current_user['id'] %}
+
+<a class="back-link" href="{{ url_for('home') }}">{{ icon('chevron', 16) }}{{ _("All lots") }}</a>
+
+<div class="lot-detail" {% if lot['status'] == 'active' %}data-live-url="{{ url_for('lot_live', lot_id=lot['id']) }}"{% endif %}>
+  <div class="detail-main">
+    <div class="detail-media" data-gallery>
+      {% if photos %}<img class="detail-photo" src="{{ url_for('uploaded_photo', name=photos[0]['name']) }}" alt="{{ _('Photo {i} of {n}', i=1, n=photos|length) }}: {{ lot['title'] }}" data-gallery-main>
+      {% else %}<div class="detail-art" style="--hue: {{ avatar_hue(lot['id']) }}" aria-hidden="true"><span>{{ lot['title'][:1] }}</span></div>{% endif %}
+      {% if is_user and not is_seller %}{{ heart(lot['id'], is_favorite, 'heart heart-lg') }}{% endif %}
+      {% if photos|length > 1 %}
+      <div class="gallery-thumbs" role="list">
+        {% for photo in photos %}<a role="listitem" href="{{ url_for('uploaded_photo', name=photo['name']) }}" class="{{ 'is-active' if loop.first }}" data-gallery-thumb aria-label="{{ _('Show photo {n}', n=loop.index) }}"><img src="{{ url_for('uploaded_photo', name=photo['name']) }}" alt="" loading="lazy"></a>{% endfor %}
+      </div>
+      {% endif %}
     </div>
-    {% else %}
-    <form method="post" action="{{ url_for('offer_swap', lot_id=lot['id']) }}" class="form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <h2>Offer an item instead of money</h2>
-      <p class="status-text">No deposit is needed. The seller reads your offer and decides; the site does not check the item or its value.{% if my_offer %} Your previous offer "{{ my_offer['item_title'] }}" was {{ my_offer['status'] }}.{% endif %}</p>
-      <label>Item you offer <input name="item_title" required maxlength="120" placeholder="e.g. Used smartphone"></label>
-      <label>Description <textarea name="item_description" required maxlength="1000" rows="3" placeholder="Condition, age, what is included"></textarea></label>
-      <label>Estimated value (optional) <input type="number" name="estimated_value" min="0.01" step="0.01" placeholder="0.00"></label>
-      <button type="submit">Send swap offer <span aria-hidden="true">⇄</span></button>
-    </form>
+
+    <header class="detail-head">
+      <div class="badges">
+        {% if lot['status'] == 'active' %}<span class="badge badge-live"><i></i>{{ _("Live auction") }}</span>
+        {% else %}<span class="badge">{{ _('Swapped auction') if swap else _(lot['status']|capitalize ~ ' auction') }}</span>{% endif %}
+        <a class="badge" href="{{ url_for('home', category=lot['category']) }}">{{ icon('tag', 13) }}{{ category_label(lot['category']) }}</a>
+        <span class="badge">{{ condition_label(lot['item_condition']) }}</span>
+        {% if lot['accepts_swaps'] and lot['status'] == 'active' %}<span class="badge badge-swap">{{ icon('swap', 13) }}{{ _("Accepts item swaps") }}</span>{% endif %}
+      </div>
+      <h1>{{ lot['title'] }}</h1>
+      <div class="seller-row">
+        <span class="avatar avatar-sm" style="--hue: {{ avatar_hue(lot['seller_id']) }}">{{ initials(lot['seller_first'], lot['seller_last'], lot['seller_email']) }}</span>
+        <span><span class="muted">{{ _("Sold by") }}</span> <a class="seller-link" href="{{ url_for('seller_page', user_id=lot['seller_id']) }}"><strong>{{ seller_name }}</strong></a></span>
+        {% if seller_stats['average'] %}<span class="rating-inline"><span class="stars" aria-hidden="true">{{ seller_stats['average']|stars }}</span>{{ seller_stats['average'] }} ({{ seller_stats['count'] }})</span>
+        {% else %}<span class="muted small">{{ _("No reviews yet") }}</span>{% endif %}
+      </div>
+      <div class="lot-stats muted small"><span>{{ plural(lot['views'], "{n} view", "{n} views") }}</span><span>{{ _("{n} watching", n=watchers) }}</span>{% if questions %}<span><a href="#questions">{{ plural(questions|length, "{n} question", "{n} questions") }}</a></span>{% endif %}</div>
+    </header>
+
+    <section class="panel">
+      <h2 class="panel-title">{{ _("About this lot") }}</h2>
+      <p class="detail-description">{{ lot['description'] }}</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title">{{ _("Bid history") }}</h2><span class="muted" data-live-count>{{ plural(bids|length, "{n} bid", "{n} bids") }}</span></div>
+      {% if bids %}
+      <ol class="bid-list">
+        {% for bid in bids %}
+        <li class="{{ 'is-top' if loop.first }}">
+          <span class="avatar avatar-xs" style="--hue: {{ avatar_hue(bid['bidder_id']) }}">{{ initials(bid['bidder_first'], bid['bidder_last'], bid['bidder_email']) }}</span>
+          <span class="bid-who"><span>{{ bid['bidder_email'] if is_admin else public_name(bid['bidder_first'], bid['bidder_last'], bid['bidder_email']) }}{% if current_user and bid['bidder_id'] == current_user['id'] %} <span class="you">{{ _("(you)") }}</span>{% endif %}</span><small>{{ bid['created_at']|dt }}</small></span>
+          {% if loop.first %}<span class="badge badge-soft">{{ _('Winner') if lot['status'] == 'closed' and not swap else _('Leading') }}</span>{% endif %}
+          <strong class="bid-amount">{{ bid['amount']|money }}</strong>
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <div class="empty-inline">{{ _('No bids yet. Be the first to make a move.') if lot['status'] == 'active' else _('No bids were placed on this lot.') }}</div>
+      {% endif %}
+    </section>
+
+    {% if lot['deal_status'] and (is_seller or is_winner or is_admin) %}
+    <section class="panel" id="deal">
+      <h2 class="panel-title">{{ icon('check', 16) }} {{ _("Hand-over") }}</h2>
+      {% set steps = [('pending', 'Won'), ('sent', 'Handed over'), ('received', 'Received')] %}
+      {% set reached = {'pending': 1, 'sent': 2, 'received': 3}[lot['deal_status']] %}
+      <ol class="deal-steps">{% for code, label in steps %}<li class="{{ 'is-done' if loop.index <= reached }}"><span>{{ loop.index }}</span>{{ _(label) }}</li>{% endfor %}</ol>
+      {% if is_seller and lot['deal_status'] == 'pending' %}
+        <p class="hint">{{ _("Contact the buyer at <strong>{email}</strong>, hand over the item, then mark it here.", email=winner['email']) }}</p>
+        <form method="post" action="{{ url_for('update_deal', lot_id=lot['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="step" value="sent"><button class="button">{{ _("Mark as handed over") }}</button></form>
+      {% elif is_winner and lot['deal_status'] == 'pending' %}
+        <p class="hint">{{ _("The seller ({email}) will contact you to hand the item over.", email=lot['seller_email']) }}</p>
+      {% elif is_winner and lot['deal_status'] == 'sent' %}
+        <p class="hint">{{ _("The seller says the item was handed over. Confirm once you have it; then you can rate the seller.") }}</p>
+        <form method="post" action="{{ url_for('update_deal', lot_id=lot['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="step" value="received"><button class="button">{{ _("I received it") }}</button></form>
+      {% elif is_seller and lot['deal_status'] == 'sent' %}
+        <p class="hint">{{ _("Waiting for the buyer to confirm they received the item.") }}</p>
+      {% else %}
+        <p class="hint">{{ _("Deal complete.") }}</p>
+      {% endif %}
+    </section>
     {% endif %}
+
+    {% if rating or can_rate %}
+    <section class="panel" id="review">
+      <h2 class="panel-title">{{ icon('trophy', 16) }} {{ _("Review of the seller") }}</h2>
+      {% if rating %}
+        <div class="review">
+          <span class="stars stars-lg" aria-label="{{ _('{n} out of 5', n=rating['stars']) }}">{{ rating['stars']|stars }}</span>
+          {% if rating['comment'] %}<p>{{ rating['comment'] }}</p>{% endif %}
+          <small class="muted">{{ _("Left by the winner, {when}", when=rating['created_at']|date) }}</small>
+        </div>
+      {% else %}
+        <form method="post" action="{{ url_for('rate_seller', lot_id=lot['id']) }}" class="form-stack">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <p class="hint">{{ _("You won this lot. How was the seller? You can leave one review.") }}</p>
+          <fieldset class="star-input">
+            <legend class="sr-only">{{ _("Stars") }}</legend>
+            {% for n in range(5, 0, -1) %}<input type="radio" name="stars" id="star{{ n }}" value="{{ n }}" {{ 'required' if n == 5 }}><label for="star{{ n }}" title="{{ n }} star{{ 's' if n > 1 }}">★</label>{% endfor %}
+          </fieldset>
+          <label class="field"><span>{{ _("Comment (optional)") }}</span><textarea name="comment" maxlength="500" rows="3" placeholder="{{ _("Was the item as described?") }}"></textarea></label>
+          <button type="submit" class="button">{{ _("Publish review") }}</button>
+        </form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="panel" id="questions">
+      <div class="panel-head"><h2 class="panel-title">{{ _("Questions to the seller") }}</h2><span class="muted">{{ questions|length }}</span></div>
+      {% if questions %}
+      <ul class="qa-list">{% for q in questions %}
+        <li>
+          <p class="qa-q"><strong>{{ _("Q") }}</strong>{{ q['question'] }}<small>{{ public_name(q['first_name'], q['last_name'], q['email']) }}, {{ q['created_at']|date }}</small></p>
+          {% if q['answer'] %}<p class="qa-a"><strong>{{ _("A") }}</strong>{{ q['answer'] }}</p>
+          {% elif is_seller %}
+            <form method="post" action="{{ url_for('answer_question', question_id=q['id']) }}" class="qa-answer">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input name="answer" required maxlength="1000" placeholder="{{ _("Write your answer") }}" aria-label="{{ _("Answer") }}">
+              <button class="button button-small">{{ _("Answer") }}</button>
+            </form>
+          {% else %}<p class="muted small qa-wait">{{ _("Waiting for the seller's answer.") }}</p>{% endif %}
+        </li>
+      {% endfor %}</ul>
+      {% elif not (is_user and not is_seller and lot['status'] == 'active') %}<div class="empty-inline">{{ _("No questions yet.") }}</div>{% endif %}
+      {% if is_user and not is_seller and lot['status'] == 'active' %}
+      <form method="post" action="{{ url_for('ask_question', lot_id=lot['id']) }}" class="qa-ask">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input name="question" required maxlength="500" placeholder="{{ _("Ask about condition, size, what is included…") }}" aria-label="{{ _("Your question") }}">
+        <button class="button button-ghost">{{ _("Ask") }}</button>
+      </form>
+      {% endif %}
+    </section>
+
+    {% if offers is not none and (lot['accepts_swaps'] or offers) %}
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title">{{ _("Swap offers") }}</h2><span class="muted">{{ _("Only you see these") }}</span></div>
+      {% if offers %}
+      <p class="hint">{{ _("Accepting an offer closes the lot, rejects the other offers, and returns every bidder's deposit.") }}</p>
+      <ul class="offer-list">{% for offer in offers %}
+        <li>
+          <div class="offer-body">
+            <div class="offer-top"><strong>{{ offer['item_title'] }}</strong><span class="badge badge-{{ offer['status'] }}">{{ _(offer['status']) }}</span></div>
+            <p>{{ offer['item_description'] }}</p>
+            <span class="muted small">{{ _("From {who}, {when}", who=offer['offerer_email'] if (offer['status'] == 'accepted' or is_admin) else offer['offerer_email']|mask_email, when=offer['created_at']|dt) }}{% if offer['estimated_value'] %}. {{ _("Estimated value {amount}", amount=offer['estimated_value']|money) }}{% endif %}</span>
+          </div>
+          {% if offer['status'] == 'pending' and lot['status'] == 'active' %}
+          <div class="list-actions">
+            <form method="post" action="{{ url_for('accept_swap', offer_id=offer['id']) }}" data-confirm="Accept “{{ offer['item_title'] }}”? The auction closes and all deposits are returned.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="button button-small">{{ icon('check', 15) }}{{ _("Accept") }}</button></form>
+            <form method="post" action="{{ url_for('reject_swap', offer_id=offer['id']) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button button-small button-ghost" type="submit">{{ _("Reject") }}</button></form>
+          </div>
+          {% endif %}
+        </li>
+      {% endfor %}</ul>
+      {% else %}<div class="empty-inline">{{ _("No swap offers yet.") }}</div>{% endif %}
+    </section>
+    {% endif %}
+
+    {% if is_user and not is_seller %}
+    <details class="report">
+      <summary>{{ icon('info', 15) }} {{ _('You reported this lot') if already_reported else _('Report this lot') }}</summary>
+      {% if not already_reported %}
+      <form method="post" action="{{ url_for('report_lot', lot_id=lot['id']) }}" class="form-stack">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="field"><span>{{ _("Reason") }}</span><select name="reason" required>{% for code, label in report_reasons.items() %}<option value="{{ code }}">{{ _(label) }}</option>{% endfor %}</select></label>
+        <label class="field"><span>{{ _("Details (optional)") }}</span><textarea name="details" maxlength="500" rows="2"></textarea></label>
+        <button class="button button-danger-ghost">{{ _("Send report") }}</button>
+      </form>
+      {% else %}<p class="hint">{{ _("An administrator will review it.") }}</p>{% endif %}
+    </details>
+    {% endif %}
+  </div>
+
+  <aside class="bid-panel">
+    <div class="bid-card">
+      <div class="bid-price">
+        <span class="price-label">{{ _('Current bid') if lot['status'] == 'active' else (_('Start price') if lot['status'] == 'unsold' else (_('Last bid') if swap else _('Final price'))) }}</span>
+        <strong class="price price-xl" data-live-price>{{ lot['current_price']|money }}</strong>
+      </div>
+      {% if lot['status'] == 'active' %}
+      <div class="countdown" data-countdown="{{ lot['closes_at'] }}">
+        {{ icon('clock', 16) }}<span data-countdown-text>{{ _("Closes {when}", when=lot['closes_at']|dt) }}</span>
+      </div>
+      {% endif %}
+      <dl class="facts">
+        <div><dt>{{ _("Start price") }}</dt><dd>{{ lot['start_price']|money }}</dd></div>
+        <div><dt>{{ _("Bid step") }}</dt><dd>{{ lot['bid_step']|money }}</dd></div>
+        {% if lot['status'] == 'active' %}<div><dt>{{ _("Minimum next bid") }}</dt><dd data-live-min data-value="{{ '%.2f'|format(min_next) }}">{{ min_next|money }}</dd></div>{% endif %}
+        {% if lot['reserve_price'] %}<div><dt>{{ _("Reserve price") }}</dt><dd>{% if is_seller or is_admin %}{{ lot['reserve_price']|money }}, {% endif %}<span class="{{ 'text-win' if reserve_met else 'text-warn' }}">{{ _('met') if reserve_met else _('not met yet') if lot['status'] == 'active' else _('not met') }}</span></dd></div>{% endif %}
+        <div><dt>{{ _("Closes") }}</dt><dd>{{ lot['closes_at']|dt }}</dd></div>
+      </dl>
+
+      {% if lot['status'] in ('closed', 'unsold') %}
+        <div class="result-box">
+        {% if swap %}<p>{{ _("This lot was swapped for <strong>{item}</strong> offered by {who}. It ended without a bidding winner.", item=swap['item_title'], who=swap['offerer_email'] if (is_seller or is_admin) else swap['offerer_email']|mask_email) }}</p>
+        {% elif winner %}<p>{{ icon('trophy', 16) }} {{ _("Winner:") }} <strong>{{ winner['email'] if (is_seller or is_winner or is_admin) else public_name(winner['first_name'], winner['last_name'], winner['email']) }}</strong>{% if is_winner %} {{ _("(you)") }}{% endif %}</p>
+        {% elif bids %}<p>{{ _("Bidding ended below the seller's reserve price, so the lot was not sold.") }}</p>
+        {% else %}<p>{{ _("This lot closed without bids.") }}</p>{% endif %}
+        {% if is_seller and payout %}<p class="payout-line">{{ icon('wallet', 16) }} {{ _("{amount} was paid to your wallet.", amount=payout|money) }}</p>{% endif %}
+        </div>
+      {% endif %}
+
+      {% if is_user and lot['status'] == 'active' and not is_seller %}
+        {% if deposit and deposit['status'] == 'held' %}
+        <div class="deposit-note is-ok">{{ icon('shield', 16) }}<span>{{ _("{amount} is held for this lot.", amount=deposit['amount']|money) }}{% if leading %} {{ _("You are the highest bidder.") }}{% endif %}{% if my_auto %} {{ _("Automatic bidding up to {amount}.", amount=my_auto['max_amount']|money) }}{% endif %}</span></div>
+        <form method="post" action="{{ url_for('place_bid', lot_id=lot['id']) }}" class="bid-form" data-confirm-bid>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label class="field"><span>{{ _("Your bid") }}</span>
+            <input type="number" name="amount" min="0.01" step="0.01" required inputmode="decimal" placeholder="{{ '%.2f'|format(min_next) }}" data-live-placeholder>
+          </label>
+          <div class="quick-bids" data-quick-bids data-step="{{ lot['bid_step'] }}" data-min="{{ min_next }}">
+            <button type="button" class="chip" data-add="0">{{ min_next|money }}</button>
+            <button type="button" class="chip" data-add="1">{{ (min_next + lot['bid_step'])|money }}</button>
+            <button type="button" class="chip" data-add="4">{{ (min_next + lot['bid_step'] * 4)|money }}</button>
+          </div>
+          <details class="auto-bid" {{ 'open' if my_auto }}>
+            <summary>{{ icon('arrow-up', 14) }} {{ _("Automatic bidding") }}</summary>
+            <label class="field"><span>{{ _("Bid for me up to (optional)") }}</span><input type="number" name="max_amount" min="0.01" step="0.01" inputmode="decimal" placeholder="{{ _("Your maximum") }}" value="{{ '%.2f'|format(my_auto['max_amount']) if my_auto else '' }}"></label>
+            <p class="hint">{{ _("We raise your bid one step at a time only when someone outbids you, never above this amount. The whole maximum is held until you are outbid or the lot closes.") }}</p>
+          </details>
+          <button type="submit" class="button button-block button-lg">{{ _("Place your bid") }}</button>
+        </form>
+        <p class="hint">{{ _("Your held amount must cover your full bid; any increase comes from your wallet. If someone outbids you, the extra reserve is returned. This is not an automatic penalty.") }}</p>
+        {% else %}
+        <form method="post" action="{{ url_for('pay_deposit', lot_id=lot['id']) }}" class="bid-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div class="deposit-note">{{ icon('info', 16) }}<span>{{ _("To bid, first pay an entry deposit of {amount} (10% of the start price). Before a bid is accepted, your held funds must cover the full bid.", amount=deposit_amount|money) }}</span></div>
+          <div class="balance-line"><span class="muted">{{ _("Wallet balance") }}</span><strong>{{ current_user['balance']|money }}</strong><a href="{{ url_for('wallet_page') }}">{{ _("Top up") }}</a></div>
+          <button type="submit" class="button button-block button-lg">{{ _("Pay deposit {amount}", amount=deposit_amount|money) }}</button>
+        </form>
+        {% endif %}
+      {% endif %}
+      {% if is_user and not is_seller and buy_now_open %}
+        <form method="post" action="{{ url_for('buy_now', lot_id=lot['id']) }}" class="buy-now" data-confirm="Buy “{{ lot['title'] }}” now for {{ lot['buy_now_price']|money }}? The auction ends at once and the money is taken from your wallet.">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <div><span class="price-label">{{ _("Buy now") }}</span><strong class="price">{{ lot['buy_now_price']|money }}</strong></div>
+          <button type="submit" class="button button-dark">{{ _("Buy now") }}</button>
+        </form>
+      {% elif lot['buy_now_price'] and lot['status'] == 'active' and not is_user %}
+        <div class="buy-now"><div><span class="price-label">{{ _("Buy now") }}</span><strong class="price">{{ lot['buy_now_price']|money }}</strong></div></div>
+      {% endif %}
+      {% if is_user and lot['status'] == 'active' and not is_seller %}
+      {% elif is_seller and lot['status'] == 'active' %}
+        <div class="deposit-note">{{ icon('info', 16) }}<span>{{ _('This is your lot. You can edit or cancel it from <a href="{link}">My lots</a> until the first bid.', link=url_for('my_lots')) }}</span></div>
+      {% elif not current_user and lot['status'] == 'active' %}
+        <a class="button button-block button-lg" href="{{ url_for('login') }}">{{ _("Log in to bid") }}</a>
+      {% endif %}
+    </div>
+
+    {% if is_user and lot['status'] == 'active' and lot['accepts_swaps'] and not is_seller %}
+    <div class="bid-card swap-card">
+      {% if my_offer and my_offer['status'] == 'pending' %}
+        <div class="swap-box">
+          <h2 class="panel-title">{{ icon('swap', 16) }} {{ _("Your swap offer is waiting for the seller") }}</h2>
+          <p class="muted">{{ my_offer['item_title'] }}{% if my_offer['estimated_value'] %}, {{ _("estimated value {amount}", amount=my_offer['estimated_value']|money) }}{% endif %}</p>
+          <form method="post" action="{{ url_for('withdraw_swap', offer_id=my_offer['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="button button-ghost button-block">{{ _("Withdraw offer") }}</button></form>
+        </div>
+      {% else %}
+        <details class="swap-details" {{ 'open' if my_offer }}>
+          <summary><span>{{ icon('swap', 16) }} {{ _("Offer an item instead of money") }}</span>{{ icon('chevron', 16) }}</summary>
+          <form method="post" action="{{ url_for('offer_swap', lot_id=lot['id']) }}" class="form-stack">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <p class="hint">{{ _("No deposit is needed. The seller reads your offer and decides; the site does not check the item or its value.") }}{% if my_offer %} {{ _('Your previous offer "{item}" was {status}.', item=my_offer['item_title'], status=_(my_offer['status'])) }}{% endif %}</p>
+            <label class="field"><span>{{ _("Item you offer") }}</span><input name="item_title" required maxlength="120" placeholder="{{ _("e.g. Used smartphone") }}"></label>
+            <label class="field"><span>{{ _("Description") }}</span><textarea name="item_description" required maxlength="1000" rows="3" placeholder="{{ _("Condition, age, what is included") }}"></textarea></label>
+            <label class="field"><span>{{ _("Estimated value (optional)") }}</span><input type="number" name="estimated_value" min="0.01" step="0.01" placeholder="0.00"></label>
+            <button type="submit" class="button button-ghost button-block">{{ _("Send swap offer") }}</button>
+          </form>
+        </details>
+      {% endif %}
+    </div>
     {% elif my_offer and lot['status'] != 'active' %}
-    <p class="status-text">Your swap offer "{{ my_offer['item_title'] }}" ended as {{ my_offer['status'] }}.</p>
+    <p class="hint">{{ _('Your swap offer "{item}" ended as {status}.', item=my_offer['item_title'], status=_(my_offer['status'])) }}</p>
     {% endif %}
-  </section>
+  </aside>
 </div>
-<section class="admin-section"><div class="section-head"><div><p class="eyebrow">The action so far</p><h2>Bid history</h2></div></div>
-{% if bids %}<ul class="data-list">{% for bid in bids %}<li><span><strong>{{ "%.2f"|format(bid['amount']) }}</strong> by {{ people[bid['bidder_id']] }}</span><span class="status-text">{{ bid['created_at'] }}</span></li>{% endfor %}</ul>
-{% else %}<div class="empty-state">No bids yet. Be the first to make a move.</div>{% endif %}
-</section>
-{% if offers is not none and (lot['accepts_swaps'] or offers) %}
-<section class="admin-section"><div class="section-head"><div><p class="eyebrow">Item swaps</p><h2>Swap offers</h2></div></div>
-{% if offers %}<p class="status-text">Accepting an offer closes the lot, rejects the other offers, and returns every bidder's deposit.</p>
-<ul class="data-list">{% for offer in offers %}<li>
-  <span><strong>{{ offer['item_title'] }}</strong>{% if offer['estimated_value'] %} · estimated value {{ "%.2f"|format(offer['estimated_value']) }}{% endif %}<br>{{ offer['item_description'] }}<br><span class="status-text">From {{ people[offer['offerer_id']] }} · {{ offer['created_at'] }} · {{ offer['status'] }}</span></span>
-  {% if offer['status'] == 'pending' and lot['status'] == 'active' %}<span class="list-actions">
-    <form class="inline" method="post" action="{{ url_for('accept_swap', offer_id=offer['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Accept</button></form>
-    <form class="inline" method="post" action="{{ url_for('reject_swap', offer_id=offer['id']) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="secondary-button" type="submit">Reject</button></form>
-  </span>{% endif %}
-</li>{% endfor %}</ul>
-{% else %}<div class="empty-state">No swap offers yet.</div>{% endif %}
-</section>
-{% endif %}
 {% endblock %}

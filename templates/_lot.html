@@ -1,0 +1,53 @@
+{% from "_icons.html" import icon %}
+
+{# Square thumbnail: the lot photo, or its first letter on a colour made from the lot id. #}
+{% macro thumb(lot, cls='thumb') -%}
+{% if lot['photo'] %}<img class="{{ cls }} thumb-photo" src="{{ url_for('uploaded_photo', name=lot['photo']) }}" alt="" loading="lazy">
+{%- else %}<span class="{{ cls }}" style="--hue: {{ avatar_hue(lot['id']) }}">{{ lot['title'][:1] }}</span>{% endif %}
+{%- endmacro %}
+
+{# Heart button that saves or unsaves a lot, then comes back to the current page. #}
+{% macro heart(lot_id, saved, cls='heart') -%}
+<form method="post" action="{{ url_for('toggle_favorite', lot_id=lot_id) }}" class="heart-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+  <button type="submit" class="{{ cls }} {{ 'is-saved' if saved }}" aria-pressed="{{ 'true' if saved else 'false' }}" aria-label="{{ _('Remove from favorites') if saved else _('Save to favorites') }}">
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.3-9.3C1.4 7.8 3.6 4.5 7 4.5c2 0 3.5 1.1 5 3 1.5-1.9 3-3 5-3 3.4 0 5.6 3.3 4.3 6.7-1.8 4.7-9.3 9.3-9.3 9.3Z"/></svg>
+  </button>
+</form>
+{%- endmacro %}
+
+{# Grid card used on the home page, favorites and seller pages. #}
+{% macro card(lot, remaining=None, timing=None, saved=False, show_heart=False) -%}
+<article class="lot-card">
+  <div class="lot-media">
+    <a class="lot-art {{ 'has-photo' if lot['photo'] }}" href="{{ url_for('lot_detail', lot_id=lot['id']) }}" style="--hue: {{ avatar_hue(lot['id']) }}" tabindex="-1" aria-hidden="true">
+      {% if lot['photo'] %}<img src="{{ url_for('uploaded_photo', name=lot['photo']) }}" alt="" loading="lazy">{% else %}<span>{{ lot['title'][:1] }}</span>{% endif %}
+    </a>
+    <div class="lot-badges">
+      {% if lot['status'] == 'active' %}<span class="badge badge-live"><i></i>{{ _("Live") }}</span>
+      {% else %}<span class="badge badge-cap">{{ _('swapped' if lot['swapped'] else lot['status']) }}</span>{% endif %}
+      {% if timing and timing['code'] == 'express' %}<span class="badge badge-express">{{ icon('clock', 12) }}{{ _(timing['label']) }}</span>{% endif %}
+    </div>
+    {% if show_heart %}{{ heart(lot['id'], saved) }}{% endif %}
+    {% if lot['accepts_swaps'] and lot['status'] == 'active' %}<span class="badge badge-swap lot-swap">{{ icon('swap', 13) }}{{ _("Swaps welcome") }}</span>{% endif %}
+  </div>
+  <div class="lot-body">
+    <span class="lot-category">{{ category_label(lot['category']) }}{% if lot['item_condition'] %}<span aria-hidden="true">, </span>{{ condition_label(lot['item_condition'])|lower }}{% endif %}</span>
+    <h3 class="lot-title"><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">{{ lot['title'] }}</a></h3>
+    <div class="lot-meta">
+      {% if lot['status'] == 'active' %}
+        <span class="lot-time" data-countdown="{{ lot['closes_at'] }}">{{ icon('clock', 14) }}<span data-countdown-text>{{ remaining if remaining else lot['closes_at']|dt }}</span></span>
+      {% else %}
+        <span>{{ lot['closes_at']|date }}</span>
+      {% endif %}
+      <span>{{ plural(lot['bid_count'], "{n} bid", "{n} bids") }}</span>
+    </div>
+    <div class="price-row">
+      <span class="price-label">{{ _('Current bid') if lot['status'] == 'active' else (_('Last bid') if lot['swapped'] else (_('Start price') if lot['status'] == 'unsold' else _('Final price'))) }}</span>
+      <strong class="price">{{ lot['current_price']|money }}</strong>
+    </div>
+    {% if lot['buy_now_price'] and lot['status'] == 'active' and lot['current_price'] < lot['buy_now_price'] %}<span class="buy-now-chip">{{ _("Buy now") }} {{ lot['buy_now_price']|money }}</span>{% endif %}
+  </div>
+</article>
+{%- endmacro %}

@@ -3,8 +3,8 @@
 Rules:
 - Before bidding on a lot, a user pays a deposit of 10% of its start price from
   their wallet balance. A user can pay only one deposit per lot (UNIQUE in the database).
-- When the lot closes, the winner's deposit is applied to the purchase and every other
-  deposit is returned to its owner's balance.
+- When the lot closes, the winner's held funds (which cover the full winning bid) are applied to
+  the purchase and paid to the seller as a sale payout; every other deposit is returned.
 - A balance can never go below zero (checked here and by a CHECK constraint).
 - Every change to users.balance writes exactly one wallet_transactions row, so a
   balance always equals the sum of that user's history amounts.
@@ -12,17 +12,21 @@ Rules:
 All helpers work inside the caller's transaction and never commit.
 """
 
+from currency import money
+
 TOP_UP = "top_up"
 DEPOSIT_PAID = "deposit_paid"
 DEPOSIT_RETURNED = "deposit_returned"
+SALE_PAYOUT = "sale_payout"
 
 LABELS = {
     TOP_UP: "Top-up",
     DEPOSIT_PAID: "Deposit paid",
     DEPOSIT_RETURNED: "Deposit returned",
+    SALE_PAYOUT: "Sale payout",
 }
-CREDIT_KINDS = {TOP_UP, DEPOSIT_RETURNED}
-MAX_TOP_UP = 10000.00
+CREDIT_KINDS = {TOP_UP, DEPOSIT_RETURNED, SALE_PAYOUT}
+MAX_TOP_UP = 1_000_000.00
 DEPOSIT_RATE = 0.10
 
 
@@ -46,7 +50,7 @@ def record(database, user_id, kind, amount, description, lot_id=None):
     new_balance = round(current + amount, 2)
     if new_balance < 0:
         raise InsufficientFunds(
-            f"Not enough balance: this bid needs {abs(amount):.2f} more available funds but you have {current:.2f}. "
+            f"Not enough balance: this bid needs {money(abs(amount))} more available funds but you have {money(current)}. "
             "The bid was not placed. Top up your wallet first."
         )
     database.execute("UPDATE users SET balance = ? WHERE id = ?", (new_balance, user_id))
@@ -85,7 +89,7 @@ def reserve_bid(database, user_id, lot, bid_amount):
         (lot["id"], user_id),
     ).fetchone()
     if deposit is None:
-        raise ValueError(f"Pay the {deposit_amount(lot['start_price']):.2f} deposit before bidding on this lot.")
+        raise ValueError(f"Pay the {money(deposit_amount(lot['start_price']))} deposit before bidding on this lot.")
     target = round(float(bid_amount), 2)
     difference = round(target - deposit["amount"], 2)
     if difference > 0:
@@ -116,14 +120,36 @@ def _return(database, deposit, title, reason):
     database.execute("UPDATE deposits SET status = 'returned' WHERE id = ?", (deposit["id"],))
 
 
-def settle_lot(database, lot, winner_id, reason="Lot closed"):
-    """Close out a lot's deposits: the winner's is applied, all other held deposits are returned."""
+def settle_lot(database, lot, winner_id, reason="Lot closed", winning_amount=None):
+    """Close out a lot's deposits and pay the seller.
+
+    The winner's held funds are applied: the winning amount goes to the seller as a sale payout,
+    and anything held above it goes back to the winner. All other held deposits are returned.
+    Returns the payout amount (0 when nothing was sold).
+    """
     held = database.execute("SELECT * FROM deposits WHERE lot_id = ? AND status = 'held'", (lot["id"],)).fetchall()
+    payout = 0.0
     for deposit in held:
         if deposit["user_id"] == winner_id:
             database.execute("UPDATE deposits SET status = 'applied' WHERE id = ?", (deposit["id"],))
+            target = deposit["amount"] if winning_amount is None else round(float(winning_amount), 2)
+            payout = round(min(deposit["amount"], target), 2)
+            extra = round(deposit["amount"] - payout, 2)
+            if extra > 0:
+                record(database, winner_id, DEPOSIT_RETURNED, extra,
+                       f'Unused reserve returned: "{lot["title"]}"', lot["id"])
+            if payout > 0:
+                record(database, lot["seller_id"], SALE_PAYOUT, payout, f'Sale of "{lot["title"]}"', lot["id"])
         else:
             _return(database, deposit, lot["title"], reason)
+    return payout
+
+
+def sale_payout(database, lot_id):
+    """Amount the seller received for a lot, or None if there was no payout."""
+    row = database.execute("SELECT SUM(amount) FROM wallet_transactions WHERE lot_id = ? AND kind = ?",
+                           (lot_id, SALE_PAYOUT)).fetchone()
+    return row[0]
 
 
 def remove_lot_deposits(database, lot, reason):

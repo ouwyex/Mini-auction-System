@@ -1,5 +1,15 @@
 {% extends "base.html" %}
-{% block title %}My bids | Mini Auction{% endblock %}
-{% block content %}<div class="page-heading"><div><p class="eyebrow">Your activity</p><h1>My bids</h1><p>Every bid you have placed, all in one place.</p></div></div>
-{% if bids %}<ul class="data-list">{% for bid in bids %}<li><span><a href="{{ url_for('lot_detail', lot_id=bid['id']) }}">{{ bid['title'] }}</a><br><span class="status-text">Your bid · {{ "%.2f"|format(bid['my_bid']) }}</span></span><span class="tag">{{ 'Won' if bid['won'] else ('swapped' if bid['swapped'] else bid['status']) }}</span></li>{% endfor %}</ul>
-{% else %}<div class="empty-state">You have not placed any bids yet. The next great find is out there.</div>{% endif %}{% endblock %}
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import thumb with context %}
+{% block title %}{{ _("My bids | Mini Auction") }}{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>{{ _("My bids") }}</h1><p class="muted">{{ _("Every bid you have placed, newest first.") }}</p></div></header>
+{% if bids %}<section class="panel"><ul class="row-list">{% for bid in bids %}
+  <li>
+    {{ thumb(bid) }}
+    <span class="row-main"><a href="{{ url_for('lot_detail', lot_id=bid['id']) }}">{{ bid['title'] }}</a><small>{{ _("Your bid {mine}, current {current}", mine=bid['my_bid']|money, current=bid['current_price']|money) }}</small></span>
+    {% if bid['won'] and bid['deal_status'] == 'sent' %}<a class="badge badge-warn" href="{{ url_for('lot_detail', lot_id=bid['id']) }}#deal">{{ _("Confirm receipt") }}</a>{% endif %}
+    <span class="badge {{ 'badge-win' if bid['won'] else ('badge-live' if bid['status'] == 'active') }}">{% if bid['won'] %}{{ icon('trophy', 13) }}{% endif %}{{ _('Won') if bid['won'] else _('swapped' if bid['swapped'] else bid['status']) }}</span>
+  </li>{% endfor %}</ul></section>
+{% else %}<div class="empty-state">{{ icon('gavel', 28) }}<h3>{{ _("You have not placed any bids yet") }}</h3><p>{{ _("Find a lot you like, pay its deposit and make your first bid.") }}</p><a class="button" href="{{ url_for('home') }}">{{ _("Explore lots") }}</a></div>{% endif %}
+{% endblock %}
