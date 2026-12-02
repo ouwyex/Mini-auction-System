@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Security | Mini Auction{% endblock %}
+{% block content %}<div class="page-heading"><div><p class="eyebrow">Your account</p><h1>Security</h1><p>Two-factor authentication (2FA) asks for a code from your phone after your password, so a stolen password alone is not enough to get into your account.</p></div></div>
+
+{% if admin_needs_2fa %}<p class="message error">Administrators must turn on two-factor authentication before they can use the admin page.</p>{% endif %}
+
+{% if recovery_codes %}
+<section class="admin-section recovery-box">
+  <h2>Your recovery codes</h2>
+  <p class="status-text">Each code works once if you lose your authenticator. Print them or keep them in a password manager. <strong>They will not be shown again.</strong></p>
+  <ul class="recovery-codes">{% for code in recovery_codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+<section class="admin-section">
+  <div class="section-head"><div><p class="eyebrow">Two-factor authentication</p><h2>{% if user['totp_enabled'] %}On{% elif setup %}Finish setting up{% else %}Off{% endif %}</h2></div></div>
+
+  {% if user['totp_enabled'] %}
+  <p class="status-text">Your account asks for an authenticator code at every login. Recovery codes left: <strong>{{ codes_left }}</strong>.</p>
+  <form method="post" action="{{ url_for('two_factor_new_recovery_codes') }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>New recovery codes</h2>
+    <p class="status-text">Creates ten new codes and cancels the old ones.</p>
+    <label>Current 6-digit code <input type="text" name="code" required autocomplete="one-time-code" inputmode="numeric" maxlength="20"></label>
+    <button type="submit">Create new recovery codes</button>
+  </form>
+  <form method="post" action="{{ url_for('two_factor_disable') }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>Turn off 2FA</h2>
+    <p class="status-text">Your account will be protected by your password only.</p>
+    <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
+    <label>Current 6-digit code or recovery code <input type="text" name="code" required autocomplete="one-time-code" maxlength="20"></label>
+    <button class="secondary-button" type="submit">Turn off two-factor authentication</button>
+  </form>
+
+  {% elif setup %}
+  <ol class="setup-steps">
+    <li>Install an authenticator app, for example Google Authenticator, Microsoft Authenticator, Aegis or 1Password.</li>
+    <li>Scan this QR code with the app.<br><img class="qr-code" src="{{ setup['qr'] }}" alt="QR code for your authenticator app" width="200" height="200"></li>
+    <li>Can't scan it? Enter this key by hand (time-based): <code class="totp-secret">{{ setup['secret'] }}</code></li>
+    <li>Type your password and the 6-digit code the app shows to finish.</li>
+  </ol>
+  <form method="post" action="{{ url_for('two_factor_enable') }}" class="form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Your password <input type="password" name="password" required autocomplete="current-password"></label>
+    <label>6-digit code <input type="text" name="code" required autofocus autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7"></label>
+    <button type="submit">Turn on two-factor authentication</button>
+  </form>
+  <form method="post" action="{{ url_for('two_factor_disable') }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary-button" type="submit">Cancel setup</button>
+  </form>
+
+  {% else %}
+  <p class="status-text">Recommended for every account, and strongly recommended for administrators.</p>
+  <form method="post" action="{{ url_for('two_factor_setup') }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Set up two-factor authentication</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="admin-section">
+  <div class="section-head"><div><p class="eyebrow">Where you are logged in</p><h2>Active sessions</h2></div></div>
+  <ul class="data-list">{% for item in sessions %}<li><span><strong>{{ item['user_agent'] or 'Unknown browser' }}</strong>{% if item['current'] %} <span class="tag">This device</span>{% endif %}<br><span class="status-text">IP {{ item['ip'] }} · signed in {{ item['created_at'] }} · last active {{ item['last_seen'] }} UTC</span></span></li>{% endfor %}</ul>
+  <form method="post" action="{{ url_for('revoke_other_sessions') }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="secondary-button" type="submit">Log out all other sessions</button>
+  </form>
+  <p class="status-text">Sessions end after 12 hours without activity and after 7 days in any case.</p>
+</section>
+
+<section class="admin-section">
+  <div class="section-head"><div><p class="eyebrow">Recent activity</p><h2>Security log</h2></div></div>
+  {% if events %}<ul class="data-list">{% for event in events %}<li><span><strong>{{ event['event'].replace('_', ' ') }}</strong>{% if event['details'] %} · {{ event['details'] }}{% endif %}<br><span class="status-text">IP {{ event['ip'] or '-' }}</span></span><span class="status-text">{{ event['created_at'][:19].replace('T', ' ') }} UTC</span></li>{% endfor %}</ul>
+  {% else %}<div class="empty-state">No events yet.</div>{% endif %}
+  <p class="status-text">Don't recognise something here? Log out all other sessions, turn on 2FA and tell an administrator.</p>
+</section>
+{% endblock %}

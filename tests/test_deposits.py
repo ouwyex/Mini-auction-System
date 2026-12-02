@@ -6,12 +6,14 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 from app import app as flask_app
+from test_app import grant_session
 
 
 @pytest.fixture
 def client(tmp_path):
     database_path = tmp_path / "test-deposits.db"
-    flask_app.config.update(TESTING=True, SECRET_KEY="test-secret", DATABASE=str(database_path))
+    flask_app.config.update(TESTING=True, SECRET_KEY="test-secret", DATABASE=str(database_path),
+                            REQUIRE_ADMIN_2FA=False)
     with flask_app.app_context():
         from db import BASE_DIR
         connection = sqlite3.connect(database_path)
@@ -41,7 +43,7 @@ def add_user(email, role="user", balance=0.0):
 
 def login_as(client, user_id):
     with client.session_transaction() as sess:
-        sess["user_id"] = user_id
+        grant_session(sess, user_id)
         sess["csrf_token"] = "test-token"
 
 

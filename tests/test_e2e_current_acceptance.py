@@ -10,12 +10,14 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 from app import app as flask_app
+from test_app import grant_session
 
 
 @pytest.fixture
 def env(tmp_path):
     path = tmp_path / "acceptance.sqlite"
-    flask_app.config.update(TESTING=True, SECRET_KEY="acceptance-test", DATABASE=str(path))
+    flask_app.config.update(TESTING=True, SECRET_KEY="acceptance-test", DATABASE=str(path),
+                            REQUIRE_ADMIN_2FA=False)
     from db import BASE_DIR
     with sqlite3.connect(path) as con:
         con.executescript((BASE_DIR / "schema.sql").read_text(encoding="utf-8-sig"))
@@ -34,7 +36,7 @@ def env(tmp_path):
 
 def login(client, uid):
     with client.session_transaction() as sess:
-        sess["user_id"] = uid
+        grant_session(sess, uid)
         sess["csrf_token"] = "acceptance-csrf"
 
 

@@ -10,6 +10,15 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
     is_blocked INTEGER NOT NULL DEFAULT 0 CHECK (is_blocked IN (0, 1)),
     balance REAL NOT NULL DEFAULT 0 CHECK (balance >= 0),
+    -- Two-factor authentication (TOTP). The secret (encrypted with TOTP_ENCRYPTION_KEY) exists while
+    -- 2FA is being set up or is on; totp_last_step is the last accepted 30-second step, so a code
+    -- cannot be used twice.
+    totp_secret TEXT,
+    totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
+    totp_last_step INTEGER,
+    -- Raised whenever the account's protection changes (2FA on/off/reset, "log out other sessions",
+    -- blocking). Known-device cookies carry it, so raising it cancels every one of them.
+    security_epoch INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -117,6 +126,56 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_swap_one_pending ON swap_offers (lot_id, of
 CREATE UNIQUE INDEX IF NOT EXISTS uq_swap_one_accepted ON swap_offers (lot_id) WHERE status = 'accepted';
 CREATE INDEX IF NOT EXISTS idx_swap_lot_status ON swap_offers (lot_id, status);
 CREATE INDEX IF NOT EXISTS idx_swap_offerer ON swap_offers (offerer_id, id);
+
+-- Single-use 2FA recovery codes. Only a SHA-256 hash is stored; used_at is set when a code is spent.
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    used_at TEXT,
+    UNIQUE (user_id, code_hash)
+);
+
+-- Login and 2FA attempts, counted per IP and per email (see auth.py). A row is written before the
+-- password or code is checked and removed when it was right, so only failures stay. Times are ISO UTC.
+CREATE TABLE IF NOT EXISTS login_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    -- 1 when the attempt came from a browser with a valid known-device cookie for this email.
+    known_device INTEGER NOT NULL DEFAULT 0 CHECK (known_device IN (0, 1)),
+    -- 'password' or 'second_factor' (2FA code, or confirming a change on the Security page).
+    kind TEXT NOT NULL DEFAULT 'password' CHECK (kind IN ('password', 'second_factor')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_failures_email ON login_failures (email, ip, created_at);
+CREATE INDEX IF NOT EXISTS idx_login_failures_ip ON login_failures (ip, created_at);
+
+-- Server-side sessions: the cookie holds a random token, only its SHA-256 hash is stored here.
+-- revoked_at is set on logout, timeout, "log out other devices", blocking and 2FA changes.
+CREATE TABLE IF NOT EXISTS user_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    ip TEXT,
+    user_agent TEXT,
+    created_at TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions (user_id, revoked_at);
+
+-- Security log: logins, failures, 2FA changes, session revocations and admin actions.
+CREATE TABLE IF NOT EXISTS security_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    email TEXT,
+    event TEXT NOT NULL,
+    ip TEXT,
+    details TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_security_events_user ON security_events (user_id, id);
 
 -- Favorites: lots a user saved to come back to. One row per user and lot.
 CREATE TABLE IF NOT EXISTS favorites (

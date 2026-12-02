@@ -6,7 +6,7 @@ import pytest
 
 from app import app as flask_app
 from db import ensure_schema
-from test_app import add_user, client, create_lot, login, lot_id, post  # noqa: F401  (client is a pytest fixture)
+from test_app import add_user, client, create_lot, login, lot_id, post, grant_session  # noqa: F401  (client is a pytest fixture)
 
 
 def query(sql, params=()):
@@ -21,7 +21,7 @@ def run(sql, params=()):
 
 def switch_to(client, user_id):
     with client.session_transaction() as sess:
-        sess["user_id"] = user_id
+        grant_session(sess, user_id)
         sess["csrf_token"] = "test-token"
 
 

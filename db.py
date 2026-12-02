@@ -10,6 +10,16 @@ LATER_USER_COLUMNS = {
     "first_name": "TEXT",
     "last_name": "TEXT",
     "balance": "REAL NOT NULL DEFAULT 0 CHECK (balance >= 0)",
+    # Two-factor authentication.
+    "totp_secret": "TEXT",
+    "totp_enabled": "INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1))",
+    "totp_last_step": "INTEGER",
+    "security_epoch": "INTEGER NOT NULL DEFAULT 0",
+}
+# Same idea for login_failures (known-device flag added after the table was first created).
+LATER_LOGIN_FAILURE_COLUMNS = {
+    "known_device": "INTEGER NOT NULL DEFAULT 0 CHECK (known_device IN (0, 1))",
+    "kind": "TEXT NOT NULL DEFAULT 'password' CHECK (kind IN ('password', 'second_factor'))",
 }
 # Same idea for the lots table (item swaps).
 LATER_LOT_COLUMNS = {
@@ -44,7 +54,7 @@ def ensure_schema(connection):
     """Bring an older database up to date without touching its data.
 
     Creates missing tables and indexes (deposits, wallet_transactions, swap_offers, filter index),
-    adds the profile and balance columns to an existing users table, and adds lots.accepts_swaps.
+    adds the profile, balance and 2FA columns to an existing users table, and adds lots.accepts_swaps.
     """
     # An interim version stored bid holds in wallet_transactions with different types.
     # Keep that table as a backup instead of deleting it, then create the current one.
@@ -70,6 +80,10 @@ def ensure_schema(connection):
     for column, definition in LATER_USER_COLUMNS.items():
         if column not in existing:
             connection.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+    existing_failure_columns = {row[1] for row in connection.execute("PRAGMA table_info(login_failures)")}
+    for column, definition in LATER_LOGIN_FAILURE_COLUMNS.items():
+        if column not in existing_failure_columns:
+            connection.execute(f"ALTER TABLE login_failures ADD COLUMN {column} {definition}")
     existing_lot_columns = {row[1] for row in connection.execute("PRAGMA table_info(lots)")}
     for column, definition in LATER_LOT_COLUMNS.items():
         if column not in existing_lot_columns:
