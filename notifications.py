@@ -1,5 +1,8 @@
 """In-app notifications for Mini Auction System (Flask + SQLite)."""
 
+from currency import money
+
+
 def create_notification(database, user_id, message, lot_id=None, notification_type="info"):
     """Insert one notification. Caller controls transaction/commit."""
     if not user_id or not message:
@@ -19,10 +22,22 @@ def notify_outbid(database, previous_bid, new_bidder_id, lot, new_amount):
     return create_notification(
         database,
         previous_bid["bidder_id"],
-        f"Your bid on '{lot['title']}' has been outbid. The new highest bid is {new_amount:.2f}.",
+        f"Your bid on '{lot['title']}' has been outbid. The new highest bid is {money(new_amount)}.",
         lot_id=lot["id"],
         notification_type="outbid",
     )
+
+
+def notify_lot_closed(database, lot, winner_id, amount, payout):
+    """Tell the winner and the seller how an auction ended."""
+    if winner_id:
+        create_notification(database, winner_id, f"You won '{lot['title']}' for {money(amount)}.",
+                            lot_id=lot["id"], notification_type="auction_won")
+        message = (f"'{lot['title']}' sold for {money(amount)}. {money(payout)} was paid to your wallet."
+                   if payout else f"'{lot['title']}' sold for {money(amount)}.")
+    else:
+        message = f"'{lot['title']}' closed without bids."
+    create_notification(database, lot["seller_id"], message, lot_id=lot["id"], notification_type="auction_closed")
 
 
 def unread_count(database, user_id):

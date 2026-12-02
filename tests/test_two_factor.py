@@ -504,6 +504,73 @@ def test_admin_without_2fa_sees_no_full_emails(client):
     assert b"seller@example.com" in client.get(f"/lots/{lot}").data
 
 
+def test_reset_link_ignores_the_host_header(client, monkeypatch):
+    """Password reset poisoning: a forged Host or X-Forwarded-Host must never end up in the e-mail."""
+    import mailer
+    add_user()
+
+    def attack():
+        # The attacker uses their own browser session on a forged host name, like a real attack would.
+        evil = {"base_url": "http://evil.example", "headers": {"X-Forwarded-Host": "evil.example"}}
+        form = client.get("/forgot-password", **evil).get_data(as_text=True)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', form).group(1)
+        client.post("/forgot-password", data={"email": "alice@example.com", "csrf_token": token}, **evil)
+
+    mailer.outbox.clear()
+    flask_app.config["SITE_URL"] = "https://auction.example"
+    try:
+        attack()
+    finally:
+        flask_app.config["SITE_URL"] = ""
+    body = mailer.outbox[-1]["body"]
+    assert "https://auction.example/reset-password/" in body and "evil.example" not in body
+    # Without SITE_URL a foreign host gets no link at all (only a local development host does).
+    mailer.outbox.clear()
+    attack()
+    assert mailer.outbox == []
+
+
+def test_reset_emails_are_limited_per_address(client):
+    import mailer
+    add_user()
+    mailer.outbox.clear()
+    for _ in range(5):
+        post(client, "/forgot-password", {"email": "alice@example.com"})
+    assert len(mailer.outbox) == 3
+
+
+def test_password_reset_and_change_end_other_sessions(client):
+    import mailer
+    add_user()
+    with nullcontext(flask_app.test_client()) as other:  # a second browser
+        log_in(other)
+        log_in(client)
+        post(client, "/profile", {"action": "password", "current_password": "password-123",
+                                   "new_password": "brand-new-pass"})
+        assert other.get("/wallet").status_code == 302 and client.get("/wallet").status_code == 200
+        log_in(other, password="brand-new-pass")
+        mailer.outbox.clear()
+        post(client, "/forgot-password", {"email": "alice@example.com"})
+        link = mailer.outbox[0]["body"].splitlines()[1]
+        post(client, link[link.index("/reset-password/"):], {"password": "third-password"})
+        assert other.get("/wallet").status_code == 302
+
+
+def test_wrong_current_password_on_profile_counts_as_a_password_guess(client):
+    add_user()
+    log_in(client)
+    post(client, "/profile", {"action": "password", "current_password": "wrong", "new_password": "longenough1"})
+    assert run("SELECT kind FROM login_failures") == ("password",)
+
+
+def test_inline_scripts_carry_the_csp_nonce(client):
+    response = client.get("/")
+    nonce = re.search(r"'nonce-([^']+)'", response.headers["Content-Security-Policy"]).group(1)
+    page = response.get_data(as_text=True)
+    scripts = re.findall(r"<script([^>]*)>", page)
+    assert scripts and all(f'nonce="{nonce}"' in attrs or "src=" in attrs for attrs in scripts)
+
+
 def test_security_headers_and_cookie_settings(client):
     response = client.get("/")
     assert response.headers["X-Frame-Options"] == "DENY"

@@ -1,14 +1,90 @@
 {% extends "base.html" %}
-{% block title %}Admin | Mini Auction{% endblock %}
-{% block content %}<div class="page-heading"><div><p class="eyebrow">Marketplace controls</p><h1>Admin</h1><p>Manage member access and review listed lots.</p></div></div>
-<section class="admin-section"><div class="section-head"><div><p class="eyebrow">Community</p><h2>Users</h2></div></div>
-<ul class="data-list">{% for user in users %}<li><span><strong>{{ user['email'] }}</strong><br><span class="status-text">{{ 'Blocked' if user['is_blocked'] else 'Active' }} · 2FA {{ 'on' if user['totp_enabled'] else 'off' }}</span></span><span class="list-actions"><form class="inline" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="user_id" value="{{ user['id'] }}"><button name="action" value="{{ 'unblock' if user['is_blocked'] else 'block' }}">{{ 'Unblock' if user['is_blocked'] else 'Block user' }}</button></form>{% if user['totp_enabled'] %}<form class="inline" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="user_id" value="{{ user['id'] }}"><button class="secondary-button" name="action" value="reset_2fa">Reset 2FA</button></form>{% endif %}</span></li>{% endfor %}</ul>
-<p class="status-text">Reset 2FA only for a user who lost both their phone and recovery codes, after you have checked who they are.</p>
+{% from "_icons.html" import icon %}
+{% from "_lot.html" import thumb with context %}
+{% block title %}{{ _("Admin | Mini Auction") }}{% endblock %}
+{% block content %}
+{% set by = stats['by_status'] %}
+<header class="page-head"><div><h1>{{ _("Admin") }}</h1><p class="muted">{{ _("Marketplace health, member access and listed lots.") }}</p></div></header>
+
+<section class="stat-strip stat-strip-4" aria-label="{{ _("Overview") }}">
+  <div class="stat"><span class="stat-value">{{ stats['users'] }}</span><span class="stat-label">{{ _("Members") }}</span><span class="stat-sub">{{ _("{n} blocked", n=stats['blocked']) }}</span></div>
+  <div class="stat"><span class="stat-value">{{ stats['lots'] }}</span><span class="stat-label">{{ _("Lots") }}</span><span class="stat-sub">{{ _("{live} live, {closed} closed, {unsold} unsold", live=by.get('active', 0), closed=by.get('closed', 0), unsold=by.get('unsold', 0)) }}</span></div>
+  <div class="stat"><span class="stat-value">{{ stats['bids'] }}</span><span class="stat-label">{{ _("Bids") }}</span><span class="stat-sub">{{ plural(stats['swapped'], "{n} lot swapped", "{n} lots swapped") }}</span></div>
+  <div class="stat"><span class="stat-value">{{ stats['sales_volume']|money }}</span><span class="stat-label">{{ _("Sales volume") }}</span><span class="stat-sub">{{ _("paid out to sellers") }}</span></div>
 </section>
-<section class="admin-section"><div class="section-head"><div><p class="eyebrow">Marketplace</p><h2>Lots</h2></div></div>
-<ul class="data-list">{% for lot in lots %}<li><span><strong>{{ lot['title'] }}</strong><br><span class="status-text">{{ lot['status'] }}</span></span><form class="inline" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lot_id" value="{{ lot['id'] }}"><button name="action" value="delete_lot">Delete lot</button></form></li>{% endfor %}</ul>
+
+<div class="admin-grid admin-grid-3">
+  <section class="panel">
+    <h2 class="panel-title">{{ icon('wallet', 16) }} {{ _("Money") }}</h2>
+    <dl class="facts">
+      <div><dt>{{ _("Wallet balances") }}</dt><dd>{{ stats['wallet_total']|money }}</dd></div>
+      <div><dt>{{ _("Held in deposits") }}</dt><dd>{{ stats['held']|money }}</dd></div>
+      <div><dt>{{ _("Paid to sellers") }}</dt><dd>{{ stats['sales_volume']|money }}</dd></div>
+    </dl>
+    {% if stats['ledger_problems'] %}
+      <div class="deposit-note is-bad">{{ icon('info', 16) }}<span>{{ plural(stats['ledger_problems']|length, "{n} wallet does not match its history:", "{n} wallets do not match their history:") }} {% for row in stats['ledger_problems'] %}{{ row['email'] }}{{ ', ' if not loop.last }}{% endfor %}.</span></div>
+    {% else %}
+      <div class="deposit-note is-ok">{{ icon('check', 16) }}<span>{{ _("Ledger check passed: every balance equals the sum of its history.") }}</span></div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">{{ icon('tag', 16) }} {{ _("Lots by category") }}</h2>
+    {% set top = (stats['by_category'][0]['total'] if stats['by_category'] else 1) %}
+    <ul class="bar-list">{% for row in stats['by_category'] %}
+      <li><span>{{ category_label(row['category']) }}</span><span class="bar"><i style="width: {{ (row['total'] * 100 / top)|round }}%"></i></span><strong>{{ row['total'] }}</strong><small class="muted">{{ _("{n} live", n=row['live'] or 0) }}</small></li>
+    {% else %}<li class="empty-inline">{{ _("No lots yet.") }}</li>{% endfor %}</ul>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">{{ icon('trophy', 16) }} {{ _("Top sellers") }}</h2>
+    {% if stats['top_sellers'] %}<ol class="row-list rank-list">{% for row in stats['top_sellers'] %}
+      <li><span class="rank">{{ loop.index }}</span><span class="row-main"><a href="{{ url_for('seller_page', user_id=row['id']) }}">{{ public_name(row['first_name'], row['last_name'], row['email']) }}</a><small>{{ plural(row['sales'], "{n} sale", "{n} sales") }}</small></span><strong class="bid-amount">{{ row['volume']|money }}</strong></li>
+    {% endfor %}</ol>
+    {% else %}<div class="empty-inline">{{ _("No sales yet.") }}</div>{% endif %}
+  </section>
+</div>
+
+<section class="panel reports-panel">
+  <div class="panel-head"><h2 class="panel-title">{{ icon('info', 16) }} {{ _("Reports to review") }}</h2><span class="muted">{{ _("{n} open", n=reports|length) }}</span></div>
+  {% if reports %}<ul class="row-list">{% for report in reports %}
+    <li>
+      <span class="badge badge-warn">{{ _(report_reasons[report['reason']]) }}</span>
+      <span class="row-main"><a href="{{ url_for('lot_detail', lot_id=report['lot_id']) }}">{{ report['title'] }}</a><small>{{ _("From {who}, {when}", who=report['reporter_email'], when=report['created_at']|dt) }}{% if report['details'] %}: {{ report['details'] }}{% endif %}</small></span>
+      <span class="list-actions">
+        <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="report_id" value="{{ report['id'] }}"><button class="button button-small button-ghost" name="action" value="dismiss_report">{{ _("Dismiss") }}</button></form>
+        <form method="post" data-confirm="Delete “{{ report['title'] }}”? Its bids are removed and deposits returned."><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lot_id" value="{{ report['lot_id'] }}"><button class="button button-small button-danger-ghost" name="action" value="delete_lot">{{ icon('trash', 15) }}{{ _("Delete lot") }}</button></form>
+      </span>
+    </li>{% endfor %}</ul>
+  {% else %}<div class="empty-inline">{{ _("No open reports.") }}</div>{% endif %}
 </section>
-<section class="admin-section"><div class="section-head"><div><p class="eyebrow">Audit</p><h2>Security log</h2></div><p>Latest 50 events</p></div>
-{% if events %}<ul class="data-list">{% for event in events %}<li><span><strong>{{ event['event'] }}</strong>{% if event['details'] %} · {{ event['details'] }}{% endif %}<br><span class="status-text">{{ event['user_email'] or event['email'] or 'unknown' }} · IP {{ event['ip'] or '-' }}</span></span><span class="status-text">{{ event['created_at'][:19].replace('T', ' ') }} UTC</span></li>{% endfor %}</ul>
-{% else %}<div class="empty-state">No security events yet.</div>{% endif %}
-</section>{% endblock %}
+
+<div class="admin-grid">
+<section class="panel">
+  <div class="panel-head"><h2 class="panel-title">{{ _("Users") }}</h2><span class="muted">{{ users|length }}</span></div>
+  <ul class="row-list">{% for user in users %}<li>
+    <span class="avatar avatar-xs" style="--hue: {{ avatar_hue(user['id']) }}">{{ initials(user['first_name'], user['last_name'], user['email']) }}</span>
+    <span class="row-main"><strong>{{ user['email'] }}</strong><small class="status-text">{{ _("{status}, balance {amount}", status=_('Blocked') if user['is_blocked'] else _('Active'), amount=user['balance']|money) }}, {{ _("2FA on") if user['totp_enabled'] else _("2FA off") }}</small></span>
+    {% if user['totp_enabled'] %}<form method="post" data-confirm="{{ _("Reset 2FA only after checking who the user is. Continue?") }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="user_id" value="{{ user['id'] }}"><button class="button button-small button-ghost" name="action" value="reset_2fa">{{ _("Reset 2FA") }}</button></form>{% endif %}
+    <form method="post"{% if not user['is_blocked'] %} data-confirm="Block {{ user['email'] }}? They are logged out and cannot sign in."{% endif %}><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="user_id" value="{{ user['id'] }}"><button class="button button-small {{ 'button-ghost' if user['is_blocked'] else 'button-danger-ghost' }}" name="action" value="{{ 'unblock' if user['is_blocked'] else 'block' }}">{{ _('Unblock') if user['is_blocked'] else _('Block user') }}</button></form>
+  </li>{% else %}<li class="empty-inline">{{ _("No members yet.") }}</li>{% endfor %}</ul>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2 class="panel-title">{{ _("Lots") }}</h2><span class="muted">{{ lots|length }}</span></div>
+  <ul class="row-list">{% for lot in lots %}<li>
+    {{ thumb(lot) }}
+    <span class="row-main"><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">{{ lot['title'] }}</a><small class="status-text">{{ _(lot['status']) }}, {{ category_label(lot['category']) }}, {{ lot['current_price']|money }}</small></span>
+    <form method="post" data-confirm="Delete “{{ lot['title'] }}”? Its bids are removed and deposits returned."><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lot_id" value="{{ lot['id'] }}"><button class="button button-small button-danger-ghost" name="action" value="delete_lot">{{ icon('trash', 15) }}{{ _("Delete lot") }}</button></form>
+  </li>{% else %}<li class="empty-inline">{{ _("No lots yet.") }}</li>{% endfor %}</ul>
+</section>
+</div>
+
+<section class="panel admin-log">
+  <div class="panel-head"><h2 class="panel-title">{{ icon('shield', 16) }} {{ _("Security log") }}</h2><span class="muted">{{ _("Latest 50 events") }}</span></div>
+  {% if events %}<ul class="row-list">{% for event in events %}<li>
+    <span class="row-main"><strong>{{ event_label(event['event']) }}</strong> <small class="muted">{{ event['event'] }}</small>
+      <small class="status-text">{{ event['user_email'] or event['email'] or _("unknown") }}{% if event['details'] %}, {{ event['details'] }}{% endif %}, IP {{ event['ip'] or '-' }}, {{ event['created_at']|dt }}</small></span>
+  </li>{% endfor %}</ul>
+  {% else %}<div class="empty-inline">{{ _("No security events yet.") }}</div>{% endif %}
+</section>
+{% endblock %}

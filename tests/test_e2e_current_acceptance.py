@@ -109,9 +109,12 @@ def test_a03_close_winner_applied_and_loser_refunded_once(env):
     expired(path,lid); client.get("/")
     assert rows(path,"SELECT status FROM lots WHERE id=?",(lid,)) == [("closed",)]
     assert rows(path,"SELECT user_id,status FROM deposits WHERE lot_id=? ORDER BY user_id",(lid,)) == [(u["user_a"],"returned"),(u["user_b"],"applied")]
-    assert rows(path,"SELECT count(*) FROM wallet_transactions WHERE user_id=? AND kind='deposit_returned' AND lot_id=?",(u["user_a"],lid)) == [(1,)]
+    # Full-reserve rule: the loser gets the extra reserve back when outbid and the entry deposit at close,
+    # so two return rows that together give back everything the loser had held.
+    returned = "SELECT count(*), sum(amount) FROM wallet_transactions WHERE user_id=? AND kind='deposit_returned' AND lot_id=?"
+    assert rows(path,returned,(u["user_a"],lid)) == [(2,100.0)]
     client.get("/")
-    assert rows(path,"SELECT count(*) FROM wallet_transactions WHERE user_id=? AND kind='deposit_returned' AND lot_id=?",(u["user_a"],lid)) == [(1,)]
+    assert rows(path,returned,(u["user_a"],lid)) == [(2,100.0)]   # a second pass returns nothing twice
 
 
 def test_a04_equal_bid_tie_chooses_earlier_entry(env):
@@ -137,7 +140,7 @@ def test_a05_soft_close_extends_by_two_minutes(env):
 def test_a08_bid_without_held_deposit_is_rejected(env):
     client,path,u=env; lid=lot(path,u["seller"],"A08"); login(client,u["user_a"])
     response=post(client,f"/lots/{lid}/bid",{"amount":"100"},follow_redirects=True)
-    assert b"Pay the 10.00 deposit" in response.data
+    assert "Pay the 10\u00a0₸ deposit".encode() in response.data
     assert rows(path,"SELECT count(*) FROM bids WHERE lot_id=?",(lid,)) == [(0,)]
 
 
