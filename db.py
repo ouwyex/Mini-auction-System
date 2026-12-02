@@ -1,4 +1,4 @@
-﻿"""Small SQLite helpers used by the Flask application."""
+"""Small SQLite helpers used by the Flask application."""
 import sqlite3
 from pathlib import Path
 
@@ -24,6 +24,14 @@ LATER_LOGIN_FAILURE_COLUMNS = {
 # Same idea for the lots table (item swaps).
 LATER_LOT_COLUMNS = {
     "accepts_swaps": "INTEGER NOT NULL DEFAULT 0 CHECK (accepts_swaps IN (0, 1))",
+    "category": "TEXT NOT NULL DEFAULT 'other'",
+    "photo": "TEXT",
+    "item_condition": "TEXT NOT NULL DEFAULT 'used' CHECK (item_condition IN "
+                      "('new', 'like_new', 'good', 'used', 'for_parts'))",
+    "reserve_price": "REAL CHECK (reserve_price IS NULL OR reserve_price > 0)",
+    "buy_now_price": "REAL CHECK (buy_now_price IS NULL OR buy_now_price > 0)",
+    "deal_status": "TEXT CHECK (deal_status IS NULL OR deal_status IN ('pending', 'sent', 'received'))",
+    "views": "INTEGER NOT NULL DEFAULT 0",
 }
 
 
@@ -55,7 +63,19 @@ def ensure_schema(connection):
         connection.execute("DROP INDEX IF EXISTS idx_wallet_user")
         connection.execute("DROP INDEX IF EXISTS idx_wallet_bid")
         connection.execute("ALTER TABLE wallet_transactions RENAME TO wallet_transactions_old_backup")
+    # SQLite cannot change a CHECK constraint in place. A wallet table from before seller payouts
+    # is renamed, recreated from schema.sql below, and its rows are copied back unchanged.
+    rebuild_wallet = bool(old and "bid_hold" not in old[0] and "sale_payout" not in old[0])
+    if rebuild_wallet:
+        connection.execute("DROP INDEX IF EXISTS idx_wallet_user")
+        connection.execute("ALTER TABLE wallet_transactions RENAME TO wallet_transactions_before_payouts")
     connection.executescript((BASE_DIR / "schema.sql").read_text(encoding="utf-8-sig"))
+    if rebuild_wallet:
+        connection.execute(
+            "INSERT INTO wallet_transactions (id, user_id, kind, amount, balance_after, lot_id, description, created_at) "
+            "SELECT id, user_id, kind, amount, balance_after, lot_id, description, created_at "
+            "FROM wallet_transactions_before_payouts")
+        connection.execute("DROP TABLE wallet_transactions_before_payouts")
     existing = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
     for column, definition in LATER_USER_COLUMNS.items():
         if column not in existing:
@@ -68,6 +88,11 @@ def ensure_schema(connection):
     for column, definition in LATER_LOT_COLUMNS.items():
         if column not in existing_lot_columns:
             connection.execute(f"ALTER TABLE lots ADD COLUMN {column} {definition}")
+    # Created here, not in schema.sql, because older lots tables only get the column just above.
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_lots_category ON lots (category, status)")
+    # Older lots kept a single photo in lots.photo; list it in lot_photos as the cover.
+    connection.execute("INSERT OR IGNORE INTO lot_photos (lot_id, name, position) "
+                       "SELECT id, photo, 0 FROM lots WHERE photo IS NOT NULL")
     connection.commit()
 
 
