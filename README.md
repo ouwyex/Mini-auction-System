@@ -83,6 +83,15 @@ Besides money, a lot can accept **an item instead of a bid**. The seller ticks "
 - A lot's swap option cannot be changed once offers exist, and administrators cannot make offers.
 - The site only records the agreement. It does not check the item or its value and does not handle the hand-over; the accepted offerer is given the seller's email to arrange it.
 
+## Security
+
+- **Two-factor authentication (TOTP).** Any account can turn on 2FA on the Security page (`/account/security`): scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password...) and confirm one code. After that, login has two steps: password, then a 6-digit code (`/login/2fa`, valid for 5 minutes). Codes from the previous/next 30 seconds are accepted for clock drift, and each code works only once (`users.totp_last_step`). Ten single-use recovery codes are shown once when 2FA is turned on; only their SHA-256 hashes are stored (`recovery_codes`). Turning 2FA off needs the password and a code; new recovery codes need a code. Logic lives in `twofactor.py`.
+- **Brute-force protection.** Five wrong passwords or 2FA codes in a row lock the account for 15 minutes (`users.failed_logins`, `users.locked_until`). The lock is checked before the password, so a locked account gives no hint about guesses. Unknown emails still run a password hash check, so response time does not reveal which accounts exist.
+- **Session key.** Sessions are signed cookies, so the key protects every login. Set `SECRET_KEY` in the environment for deployment; without it a random key is created once in `.secret_key` (git-ignored). Never commit a key.
+- **Cookies and headers.** The session cookie is `HttpOnly` and `SameSite=Lax`; set `SESSION_COOKIE_SECURE=1` behind HTTPS (this also sends HSTS). Every response has a Content-Security-Policy without scripts, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`; login and account pages are `Cache-Control: no-store`.
+- **Debug mode** is off by default; `FLASK_DEBUG=1` turns it on for local development only (the Werkzeug debugger can run code).
+- Already in place before: password hashing (Werkzeug), CSRF tokens on every POST, parameterized SQL, Jinja autoescaping, a new session on login, and blocked users are logged out on their next request.
+
 ## Test
 
 ```powershell
@@ -92,6 +101,7 @@ python -m pytest
 ## Project structure
 
 - `app.py` — routes, access checks, CSRF checks, the home page filter, wallet pages, and auction actions.
+- `twofactor.py` — two-factor authentication (TOTP, QR code, recovery codes) and the login lockout.
 - `notifications.py` — in-app notification helpers (outbid alerts, unread count, mark as read).
 - `wallet.py` — wallet helpers: top-ups, deposits, deposit settlement, and wallet history.
 - `swaps.py` — item swap offers: validation, accept/reject/withdraw, expiry, and clean-up when a lot is removed.
@@ -99,6 +109,6 @@ python -m pytest
 - `migrate.py` — preserves existing data while converting old account roles and adding the wallet tables.
 - `seed.py` — creates one admin, four funded users, six demo lots (two accept swaps, one with a pending offer), and bids backed by paid deposits.
 - `templates/` — Jinja pages; template autoescaping protects displayed content.
-- `tests/` — pytest coverage for roles, permissions, bidding, closing (`test_app.py`), the filter (`test_filter.py`), wallet history (`test_wallet.py`), the deposit rule (`test_deposits.py`), notifications (`test_notifications.py`), the 30-second soft close (`test_soft_close.py`), item swaps (`test_swaps.py`), and the team's QA requirements (`test_qa_requirements.py`).
+- `tests/` — pytest coverage for roles, permissions, bidding, closing (`test_app.py`), the filter (`test_filter.py`), wallet history (`test_wallet.py`), the deposit rule (`test_deposits.py`), notifications (`test_notifications.py`), the 30-second soft close (`test_soft_close.py`), item swaps (`test_swaps.py`), 2FA and login protection (`test_two_factor.py`), and the team's QA requirements (`test_qa_requirements.py`).
 
-The Flask development secret key is for local use only; deployment should set a private secret key from the environment.
+Deployment must set `SECRET_KEY` (and `SESSION_COOKIE_SECURE=1` behind HTTPS); see Security above.

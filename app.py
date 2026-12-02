@@ -2,17 +2,20 @@
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
+import os
 import secrets
 import sqlite3
 import math
+import time
 
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import notifications
 import swaps
+import twofactor
 import wallet
-from db import DATABASE, ensure_schema, init_db
+from db import BASE_DIR, DATABASE, ensure_schema, init_db
 
 app = Flask(__name__)
 # Databases that already went through ensure_schema in this process.
@@ -22,8 +25,40 @@ LOT_STATUSES = ("active", "closed", "unsold")
 # FR-02: a bid placed in the last 30 seconds extends the auction by 2 minutes.
 SOFT_CLOSE_WINDOW = timedelta(seconds=30)
 SOFT_CLOSE_EXTENSION = timedelta(minutes=2)
-app.config["SECRET_KEY"] = "change-this-development-key"
+SECRET_KEY_FILE = BASE_DIR / ".secret_key"
+
+
+def load_secret_key():
+    """The session-signing key: SECRET_KEY from the environment, else a random key kept in .secret_key.
+
+    Flask sessions are signed cookies, so anyone who knows this key can forge a session for any
+    user (including the admin) and skip both the password and 2FA. It must never be in the repository.
+    """
+    from_env = os.environ.get("SECRET_KEY")
+    if from_env:
+        return from_env
+    if not SECRET_KEY_FILE.exists():
+        SECRET_KEY_FILE.write_text(secrets.token_hex(32), encoding="ascii")
+        try:
+            SECRET_KEY_FILE.chmod(0o600)
+        except OSError:
+            pass
+    return SECRET_KEY_FILE.read_text(encoding="ascii").strip()
+
+
+app.config["SECRET_KEY"] = load_secret_key()
 app.config["DATABASE"] = str(DATABASE)
+# Cookie hardening: no JavaScript access, not sent on cross-site POSTs, HTTPS-only when deployed.
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE") == "1"
+# Compared with a real hash when the email is unknown, so response time does not reveal accounts.
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_hex(16))
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+    "img-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; "
+    "frame-ancestors 'none'"
+)
 
 
 def get_db():
@@ -176,6 +211,21 @@ def forbidden(error):
     return render_template("error.html", code=403, message=error.description), 403
 
 
+@app.after_request
+def security_headers(response):
+    """Browser-side protection: no framing (clickjacking), no MIME sniffing, no scripts, no referrer leaks."""
+    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if request.path.startswith(("/login", "/account")):
+        # Login forms, 2FA secrets and recovery codes must not stay in the browser or proxy cache.
+        response.headers["Cache-Control"] = "no-store"
+    if app.config["SESSION_COOKIE_SECURE"]:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
+
+
 def parse_price_filter(raw_value, label):
     """Return (price, error). An empty box means no limit; bad input gives an error message."""
     raw_value = (raw_value or "").strip()
@@ -291,20 +341,80 @@ def register():
     return render_template("register.html")
 
 
+LOCKED_MESSAGE = "Too many failed attempts. This account is locked for 15 minutes; try again later."
+
+
+def start_session(user_id):
+    """Log the user in with a brand-new session (protects against session fixation)."""
+    twofactor.reset_failures(get_db(), user_id)
+    get_db().commit()
+    session.clear()
+    session["user_id"] = user_id
+
+
 @app.route("/login", methods=("GET", "POST"))
 def login():
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        user = get_db().execute(
-            "SELECT id, password_hash, is_blocked FROM users WHERE email = ?", (email,)
+        database = get_db()
+        user = database.execute(
+            "SELECT id, password_hash, is_blocked, totp_enabled, locked_until FROM users WHERE email = ?", (email,)
         ).fetchone()
-        if user and not user["is_blocked"] and check_password_hash(user["password_hash"], password):
-            session.clear()
-            session["user_id"] = user["id"]
+        # Check the lock before the password, so a locked account gives no hint whether a guess was right.
+        if user and twofactor.locked_until(user):
+            flash(LOCKED_MESSAGE, "error")
+            return render_template("login.html")
+        password_ok = check_password_hash(user["password_hash"] if user else DUMMY_PASSWORD_HASH, password)
+        if user and password_ok and not user["is_blocked"]:
+            if user["totp_enabled"]:
+                # The password is right, but the user is not logged in until the second factor is checked.
+                session.clear()
+                session["pending_2fa_user_id"] = user["id"]
+                session["pending_2fa_started"] = time.time()
+                return redirect(url_for("login_two_factor"))
+            start_session(user["id"])
             return redirect(url_for("home"))
+        if user:
+            twofactor.record_failure(database, user["id"])
         flash("Email or password is incorrect.", "error")
     return render_template("login.html")
+
+
+@app.route("/login/2fa", methods=("GET", "POST"))
+def login_two_factor():
+    """Second login step: a 6-digit authenticator code or one recovery code."""
+    user_id = session.get("pending_2fa_user_id")
+    started = session.get("pending_2fa_started", 0)
+    if not user_id or time.time() - started > twofactor.PENDING_LOGIN_SECONDS:
+        session.pop("pending_2fa_user_id", None)
+        session.pop("pending_2fa_started", None)
+        flash("Your sign-in expired. Please log in again.", "error")
+        return redirect(url_for("login"))
+    if request.method == "POST":
+        database = get_db()
+        user = database.execute(
+            "SELECT id, is_blocked, totp_enabled, totp_secret, locked_until FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if user is None or user["is_blocked"] or not user["totp_enabled"]:
+            session.clear()
+            return redirect(url_for("login"))
+        if twofactor.locked_until(user):
+            session.clear()
+            flash(LOCKED_MESSAGE, "error")
+            return redirect(url_for("login"))
+        method = twofactor.verify_second_factor(database, user, request.form.get("code", ""))
+        if method:
+            database.commit()
+            left = twofactor.recovery_codes_left(database, user_id)
+            start_session(user_id)
+            if method == "recovery":
+                flash(f"You used a recovery code; {left} left. Create new ones on the Security page if you "
+                      "lost your authenticator.", "error" if left <= 3 else "success")
+            return redirect(url_for("home"))
+        twofactor.record_failure(database, user_id)
+        flash("The code is not valid. Enter the current 6-digit code or one recovery code.", "error")
+    return render_template("login_2fa.html")
 
 
 @app.post("/logout")
@@ -313,6 +423,114 @@ def logout():
     session.clear()
     flash("You have been logged out.", "success")
     return redirect(url_for("home"))
+
+
+def security_user():
+    return get_db().execute(
+        "SELECT id, email, password_hash, totp_secret, totp_enabled, locked_until FROM users WHERE id = ?",
+        (session["user_id"],),
+    ).fetchone()
+
+
+def render_security(user, recovery_codes=None):
+    setup = None
+    if user["totp_secret"] and not user["totp_enabled"]:
+        uri = twofactor.provisioning_uri(user["totp_secret"], user["email"])
+        setup = {"qr": twofactor.qr_code_data_uri(uri), "secret": twofactor.format_secret(user["totp_secret"])}
+    return render_template(
+        "security.html", user=user, setup=setup, recovery_codes=recovery_codes,
+        codes_left=twofactor.recovery_codes_left(get_db(), user["id"]) if user["totp_enabled"] else 0,
+    )
+
+
+def check_second_factor_or_flash(user, require_password):
+    """For changes to an already protected account: the current code (and password) must be right."""
+    database = get_db()
+    if twofactor.locked_until(user):
+        flash(LOCKED_MESSAGE, "error")
+        return False
+    if require_password and not check_password_hash(user["password_hash"], request.form.get("password", "")):
+        twofactor.record_failure(database, user["id"])
+        flash("The password is not correct.", "error")
+        return False
+    if not twofactor.verify_second_factor(database, user, request.form.get("code", "")):
+        twofactor.record_failure(database, user["id"])
+        flash("The code is not valid.", "error")
+        return False
+    return True
+
+
+@app.route("/account/security")
+@login_required
+def account_security():
+    return render_security(security_user())
+
+
+@app.post("/account/2fa/setup")
+@login_required
+def two_factor_setup():
+    user = security_user()
+    if user["totp_enabled"]:
+        flash("Two-factor authentication is already on.", "error")
+        return redirect(url_for("account_security"))
+    twofactor.start_setup(get_db(), user["id"])
+    get_db().commit()
+    return redirect(url_for("account_security"))
+
+
+@app.post("/account/2fa/enable")
+@login_required
+def two_factor_enable():
+    database = get_db()
+    user = security_user()
+    if user["totp_enabled"] or not user["totp_secret"]:
+        return redirect(url_for("account_security"))
+    if twofactor.locked_until(user):
+        flash(LOCKED_MESSAGE, "error")
+        return redirect(url_for("account_security"))
+    if not twofactor.use_totp_code(database, user["id"], user["totp_secret"], request.form.get("code", "")):
+        twofactor.record_failure(database, user["id"])
+        flash("That code did not match. Check that your phone's clock is correct and try the newest code.", "error")
+        return redirect(url_for("account_security"))
+    codes = twofactor.enable(database, user["id"])
+    twofactor.reset_failures(database, user["id"])
+    database.commit()
+    flash("Two-factor authentication is on. Save your recovery codes now; they are shown only once.", "success")
+    # The codes are rendered straight into this response (no redirect), so they never sit in the session.
+    return render_security(security_user(), recovery_codes=codes)
+
+
+@app.post("/account/2fa/recovery-codes")
+@login_required
+def two_factor_new_recovery_codes():
+    database = get_db()
+    user = security_user()
+    if not user["totp_enabled"]:
+        return redirect(url_for("account_security"))
+    if not check_second_factor_or_flash(user, require_password=False):
+        return redirect(url_for("account_security"))
+    codes = twofactor.new_recovery_codes(database, user["id"])
+    database.commit()
+    flash("New recovery codes created. The old ones no longer work.", "success")
+    return render_security(security_user(), recovery_codes=codes)
+
+
+@app.post("/account/2fa/disable")
+@login_required
+def two_factor_disable():
+    database = get_db()
+    user = security_user()
+    if not user["totp_enabled"]:
+        # Cancelling an unfinished setup needs no code: the secret was never active.
+        twofactor.disable(database, user["id"])
+        database.commit()
+        return redirect(url_for("account_security"))
+    if not check_second_factor_or_flash(user, require_password=True):
+        return redirect(url_for("account_security"))
+    twofactor.disable(database, user["id"])
+    database.commit()
+    flash("Two-factor authentication is off.", "success")
+    return redirect(url_for("account_security"))
 
 
 @app.route("/lots/<int:lot_id>")
@@ -759,4 +977,5 @@ def admin():
 
 if __name__ == "__main__":
     init_db()
-    app.run(debug=True)
+    # The Werkzeug debugger runs arbitrary Python from the browser, so it is opt-in (FLASK_DEBUG=1), never default.
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1")

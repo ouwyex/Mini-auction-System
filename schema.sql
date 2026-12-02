@@ -1,4 +1,4 @@
-﻿-- Seven tables form the small auction database.
+﻿-- Eight tables form the small auction database.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -10,6 +10,14 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
     is_blocked INTEGER NOT NULL DEFAULT 0 CHECK (is_blocked IN (0, 1)),
     balance REAL NOT NULL DEFAULT 0 CHECK (balance >= 0),
+    -- Two-factor authentication (TOTP). The secret exists while 2FA is being set up or is on;
+    -- totp_last_step is the last accepted 30-second step, so a code cannot be used twice.
+    totp_secret TEXT,
+    totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
+    totp_last_step INTEGER,
+    -- Brute-force protection: wrong passwords/codes in a row and the end of a temporary lockout.
+    failed_logins INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -106,3 +114,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_swap_one_pending ON swap_offers (lot_id, of
 CREATE UNIQUE INDEX IF NOT EXISTS uq_swap_one_accepted ON swap_offers (lot_id) WHERE status = 'accepted';
 CREATE INDEX IF NOT EXISTS idx_swap_lot_status ON swap_offers (lot_id, status);
 CREATE INDEX IF NOT EXISTS idx_swap_offerer ON swap_offers (offerer_id, id);
+
+-- Single-use 2FA recovery codes. Only a SHA-256 hash is stored; used_at is set when a code is spent.
+CREATE TABLE IF NOT EXISTS recovery_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    used_at TEXT,
+    UNIQUE (user_id, code_hash)
+);

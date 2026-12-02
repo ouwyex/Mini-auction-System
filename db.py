@@ -10,6 +10,12 @@ LATER_USER_COLUMNS = {
     "first_name": "TEXT",
     "last_name": "TEXT",
     "balance": "REAL NOT NULL DEFAULT 0 CHECK (balance >= 0)",
+    # Two-factor authentication and login brute-force protection.
+    "totp_secret": "TEXT",
+    "totp_enabled": "INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1))",
+    "totp_last_step": "INTEGER",
+    "failed_logins": "INTEGER NOT NULL DEFAULT 0",
+    "locked_until": "TEXT",
 }
 # Same idea for the lots table (item swaps).
 LATER_LOT_COLUMNS = {
@@ -36,7 +42,7 @@ def ensure_schema(connection):
     """Bring an older database up to date without touching its data.
 
     Creates missing tables and indexes (deposits, wallet_transactions, swap_offers, filter index),
-    adds the profile and balance columns to an existing users table, and adds lots.accepts_swaps.
+    adds the profile, balance and 2FA columns to an existing users table, and adds lots.accepts_swaps.
     """
     # An interim version stored bid holds in wallet_transactions with different types.
     # Keep that table as a backup instead of deleting it, then create the current one.

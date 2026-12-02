@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 auction.db
 *.py[cod]
+.secret_key
