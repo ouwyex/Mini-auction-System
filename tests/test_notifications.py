@@ -36,7 +36,7 @@ def test_outbid_user_gets_a_notification_with_the_new_price(client):
     assert len(rows) == 1
     user_id, lot_ref, kind, is_read, message = rows[0]
     assert (user_id, lot_ref, kind, is_read) == (alice, lot, "outbid", 0)
-    assert "Brass lamp" in message and "14.00" in message
+    assert "Brass lamp" in message and "14\u00a0₸" in message
 
 
 def test_raising_your_own_bid_does_not_notify_you_and_new_leader_is_not_notified(client):

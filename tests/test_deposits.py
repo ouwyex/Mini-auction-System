@@ -76,7 +76,7 @@ def test_top_up_adds_to_balance_and_rejects_bad_amounts(client):
     login_as(client, user)
     post(client, "/wallet/top-up", {"amount": "250.50"})
     assert balance(user) == 250.5
-    for bad in ("0", "-5", "abc", "10001", "nan"):
+    for bad in ("0", "-5", "abc", "1000001", "nan"):
         response = post(client, "/wallet/top-up", {"amount": bad}, follow_redirects=True)
         assert b"greater than zero" in response.data
     assert balance(user) == 250.5
@@ -97,7 +97,7 @@ def test_bid_without_deposit_is_refused_and_with_deposit_is_accepted(client):
     lot = add_lot(seller, start_price=100)
     login_as(client, buyer)
     refused = post(client, f"/lots/{lot}/bid", {"amount": "100"}, follow_redirects=True)
-    assert b"Pay the 10.00 deposit" in refused.data and count_bids(lot) == 0
+    assert "Pay the 10\u00a0₸ deposit".encode() in refused.data and count_bids(lot) == 0
     post(client, f"/lots/{lot}/deposit")
     post(client, f"/lots/{lot}/bid", {"amount": "100"})
     assert count_bids(lot) == 1
@@ -140,7 +140,8 @@ def test_admin_has_no_wallet(client):
 
 def test_closing_applies_winner_deposit_and_returns_the_others(client):
     seller = add_user("seller@example.com")
-    winner, loser = add_user("winner@example.com", balance=100), add_user("loser@example.com", balance=100)
+    # Full-reserve rule: each bid is fully held, so both bidders need enough for their whole bid.
+    winner, loser = add_user("winner@example.com", balance=200), add_user("loser@example.com", balance=200)
     lot = add_lot(seller, start_price=100)
     for user in (winner, loser):
         login_as(client, user)
@@ -152,7 +153,8 @@ def test_closing_applies_winner_deposit_and_returns_the_others(client):
                            ((datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(), lot))
     client.get("/")
     assert dict((u, s) for u, _, s in deposit_rows(lot)) == {winner: "applied", loser: "returned"}
-    assert balance(winner) == 90 and balance(loser) == 100
+    # The winner paid the whole winning bid, which went to the seller; the loser got everything back.
+    assert balance(winner) == 95 and balance(loser) == 200 and balance(seller) == 105
 
 
 def test_unsold_lot_returns_deposits_of_users_who_never_bid(client):
@@ -195,7 +197,7 @@ def test_admin_deleting_a_lot_refunds_deposits(client):
     lot = add_lot(seller, start_price=100)
     login_as(client, buyer)
     post(client, f"/lots/{lot}/deposit"); post(client, f"/lots/{lot}/bid", {"amount": "100"})
-    assert balance(buyer) == 90
+    assert balance(buyer) == 0   # the whole 100 bid is held (10 deposit + 90 reserve)
     login_as(client, admin)
     post(client, "/admin", {"action": "delete_lot", "lot_id": str(lot)})
     assert balance(buyer) == 100 and deposit_rows(lot) == [] and count_bids(lot) == 0
@@ -206,12 +208,12 @@ def test_wallet_and_lot_pages_show_deposit_information(client):
     lot = add_lot(seller, start_price=100, title="Antique clock")
     login_as(client, buyer)
     page = client.get(f"/lots/{lot}").data
-    assert b"Pay deposit 10.00" in page and b"Place your bid" not in page   # no bid form before the deposit
+    assert "Pay deposit 10\u00a0₸".encode() in page and b"Place your bid" not in page   # no bid form before the deposit
     post(client, f"/lots/{lot}/deposit")
     page = client.get(f"/lots/{lot}").data
     assert b"is held" in page and b"Place your bid" in page
     wallet = client.get("/wallet").data
-    assert b"Antique clock" in wallet and b"Held" in wallet and b"90.00" in wallet
+    assert b"Antique clock" in wallet and b"Held" in wallet and "90\u00a0₸".encode() in wallet
 
 
 def test_database_rejects_duplicate_or_invalid_deposit_rows(client):

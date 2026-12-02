@@ -133,7 +133,7 @@ def test_accepting_an_offer_closes_the_lot_rejects_the_rest_and_returns_deposits
     switch_to(client, alice)
     post(client, f"/lots/{lot}/deposit")
     post(client, f"/lots/{lot}/bid", {"amount": "10"})
-    assert query("SELECT balance FROM users WHERE id = ?", (alice,))[0][0] == 999
+    assert query("SELECT balance FROM users WHERE id = ?", (alice,))[0][0] == 990   # the whole 10 bid is held
     offer(client, bob, lot, title="Road bike")
     offer(client, carol, lot, title="Guitar")
     bob_offer, carol_offer = offer_id(bob, lot), offer_id(carol, lot)
@@ -158,11 +158,11 @@ def test_accepting_an_offer_closes_the_lot_rejects_the_rest_and_returns_deposits
     assert query("SELECT status FROM deposits WHERE user_id = ?", (alice,))[0][0] == "returned"
     last = query("SELECT kind, amount, description FROM wallet_transactions WHERE user_id = ? ORDER BY id DESC",
                  (alice,))[0]
-    assert last[0] == "deposit_returned" and last[1] == 1.0 and "Lot swapped" in last[2]
+    assert last[0] == "deposit_returned" and last[1] == 10.0 and "Lot swapped" in last[2]
     # Everyone involved is told what happened.
     assert any("was accepted" in text and "seller@example.com" in text for text in messages(bob))
     assert any("not chosen" in text for text in messages(carol))
-    assert any("swapped for an item" in text and "1.00" in text for text in messages(alice))
+    assert any("swapped for an item" in text and "10\u00a0₸" in text for text in messages(alice))
 
     # The lot page shows the swap instead of a bidding winner; nobody "won" in My bids.
     page = client.get(f"/lots/{lot}").get_data(as_text=True)

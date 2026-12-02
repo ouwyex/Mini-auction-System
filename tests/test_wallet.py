@@ -57,7 +57,7 @@ def test_top_up_is_recorded_and_shown_on_the_wallet_page(client):
     assert history(user) == [("top_up", 50.25, 50.25), ("top_up", 10.0, 60.25)]
 
     page = client.get("/wallet").get_data(as_text=True)
-    assert "Transaction history" in page and "+50.25" in page and "+10.00" in page and "Balance 60.25" in page
+    assert "Transaction history" in page and "+50.25\u00a0₸" in page and "+10\u00a0₸" in page and "Balance 60.25\u00a0₸" in page
 
     # A rejected amount changes neither the balance nor the history.
     post(client, "/wallet/top-up", {"amount": "-5"})
@@ -96,16 +96,18 @@ def test_closing_returns_losing_deposits_and_the_history_always_adds_up(client):
         post(client, f"/lots/{lot}/deposit")
         if amount:
             post(client, f"/lots/{lot}/bid", {"amount": amount})
-    assert balance(winner) == balance(loser) == balance(lurker) == 19
+    # Full-reserve rule: the leader holds the whole bid; the outbid loser is back to the 1.00 deposit.
+    assert balance(winner) == 8 and balance(loser) == balance(lurker) == 19
 
     close_lot(lot)
     client.get("/")
     client.get("/")  # a second pass must not return anything twice
 
-    # The winner keeps the deposit as part of the purchase, so no money comes back to them.
-    assert history(winner) == [("top_up", 20.0, 20.0), ("deposit_paid", -1.0, 19.0)]
-    assert [row[0] for row in history(loser)] == ["top_up", "deposit_paid", "deposit_returned"]
+    # The winner's held 12 pays for the lot and goes to the seller; everyone else gets all their money back.
+    assert history(winner) == [("top_up", 20.0, 20.0), ("deposit_paid", -1.0, 19.0), ("deposit_paid", -11.0, 8.0)]
+    assert [row[0] for row in history(loser)] == ["top_up", "deposit_paid", "deposit_paid", "deposit_returned",
+                                                 "deposit_returned"]
     assert [row[0] for row in history(lurker)] == ["top_up", "deposit_paid", "deposit_returned"]
-    assert balance(winner) == 19 and balance(loser) == 20 and balance(lurker) == 20
-    assert query("SELECT count(*) FROM wallet_transactions WHERE kind = 'deposit_returned'")[0][0] == 2
+    assert balance(winner) == 8 and balance(loser) == 20 and balance(lurker) == 20 and balance(seller) == 12
+    assert query("SELECT count(*) FROM wallet_transactions WHERE kind = 'deposit_returned'")[0][0] == 3
     assert_history_matches_balances()

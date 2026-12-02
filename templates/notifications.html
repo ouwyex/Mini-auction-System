@@ -1,41 +1,37 @@
 {% extends "base.html" %}
-{% block title %}Notifications | Mini Auction{% endblock %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ _("Notifications | Mini Auction") }}{% endblock %}
 {% block content %}
-<section class="page-heading">
-  <div>
-    <p class="eyebrow">Your account</p>
-    <h1>Notifications</h1>
-    <p>Updates about your bids and auctions.</p>
-  </div>
+{% set kind_icons = {'outbid': 'arrow-down', 'auction_won': 'trophy', 'auction_closed': 'clock', 'info': 'info'} %}
+<header class="page-head">
+  <div><h1>{{ _("Notifications") }}</h1><p class="muted">{{ _("Updates about your bids and auctions.") }}</p></div>
   {% if notifications %}
   <form method="post" action="{{ url_for('mark_all_notifications_read') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Mark all as read</button>
+    <button type="submit" class="button button-ghost">{{ icon('check', 16) }}{{ _("Mark all as read") }}</button>
   </form>
   {% endif %}
-</section>
-
+</header>
 {% if notifications %}
-<ul class="data-list">
+<section class="panel"><ul class="row-list notes">
   {% for item in notifications %}
   <li class="{% if not item['is_read'] %}notification-unread{% endif %}">
-    <span>
-      <strong>{{ item['message'] }}</strong>
-      {% if item['lot_id'] %}
-        <br><a href="{{ url_for('lot_detail', lot_id=item['lot_id']) }}">{{ item['lot_title'] or 'View auction' }}</a>
-      {% endif %}
-      <br><span class="status-text">{{ item['created_at'] }} · {{ 'Read' if item['is_read'] else 'Unread' }}</span>
+    <span class="note-icon note-{{ item['notification_type'] }}">{{ icon(kind_icons.get(item['notification_type'], 'info'), 16) }}</span>
+    <span class="row-main">
+      <strong>{{ item['message']|tr }}</strong>
+      {% if item['lot_id'] %}<a href="{{ url_for('lot_detail', lot_id=item['lot_id']) }}">{{ item['lot_title'] or _('View auction') }}</a>{% endif %}
+      <small>{{ item['created_at']|dt }}, {{ _('Read') if item['is_read'] else _('Unread') }}</small>
     </span>
     {% if not item['is_read'] %}
     <form method="post" action="{{ url_for('mark_notification_read', notification_id=item['id']) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Mark read</button>
+      <button type="submit" class="button button-small button-ghost">{{ _("Mark read") }}</button>
     </form>
     {% endif %}
   </li>
   {% endfor %}
-</ul>
+</ul></section>
 {% else %}
-<div class="empty-state">You have no notifications yet.</div>
+<div class="empty-state">{{ icon('bell', 28) }}<h3>{{ _("You have no notifications yet") }}</h3><p>{{ _("We let you know here when someone outbids you or an auction ends.") }}</p></div>
 {% endif %}
 {% endblock %}
