@@ -1,18 +1,38 @@
 # Mini Auction System
 
+| | |
+| --- | --- |
+| Lecture day and time | Thursday, 08:00–11:00 |
+| Group number and name | 9 — Mini Auction System |
+| Team number | 9 |
+| Project name | Mini Auction System (online auction) |
+| Online demo | https://kenesovmiras.pythonanywhere.com |
+
 An online auction for Kazakhstan: members list used items and sell them to the highest bidder. The winner's
 money is held in advance, so every sale is paid. Built with Flask and SQLite for the course
 INFT3107 Basics of Information Systems (team 9).
 
 ## Team
 
-| Member | GitHub | Role |
+| Student ID | GitHub | Contribution |
 | --- | --- | --- |
-| Ashirbekov Adiz | [ouwyex](https://github.com/ouwyex) | Systems Analyst and Requirements Lead |
-| Urazakov Omar | [xlebur](https://github.com/xlebur) | Architecture and Security |
-| Mukhtarova Sarbinaz | [fiswmsi](https://github.com/fiswmsi) | Testing, Analytics and Integration |
-| Kengessov Miras | [Kenesov-Miras](https://github.com/Kenesov-Miras) | Data and Database |
-| Sharipkazy Dariya | [SDariya](https://github.com/SDariya) | Application and Development |
+| 24B031665 | [ouwyex](https://github.com/ouwyex) | Systems Analyst and Requirements Lead: project foundation, requirements, analysis documents, acceptance tests |
+| 24B032086 | [xlebur](https://github.com/xlebur) | Architecture and Security: two-factor log-in, server-side sessions, log-in limits, security log |
+| 24B031900 | [fiswmsi](https://github.com/fiswmsi) | Testing, Analytics and Integration: QA requirement tests, final test suite |
+| 24B031843 | [Kenesov-Miras](https://github.com/Kenesov-Miras) | Data and Database: schema, wallet and deposits, migrations, seed data, ER diagram |
+| 22B030471 | [SDariya](https://github.com/SDariya) | Application and Development: SQL queries, notifications and time categories modules, combining app.py with two-factor log-in |
+
+## Demo components
+
+| Component | Status | Code |
+| --- | --- | --- |
+| 5 or more functions | Works | [app.py](app.py), [bidding.py](bidding.py), [wallet.py](wallet.py), [swaps.py](swaps.py) |
+| Multi-language (English, Russian, Kazakh) | Works | [i18n.py](i18n.py), [translations/](translations/) |
+| Search, filters and sorting | Works | [app.py](app.py) (`home`) |
+| Admin panel | Works | [app.py](app.py) (`admin`), [templates/admin.html](templates/admin.html) |
+
+Project documents (aim, objectives, competitors, SWOT): [docs/PROJECT_DOCUMENTS.md](docs/PROJECT_DOCUMENTS.md).
+AI usage: [AI_USAGE.md](AI_USAGE.md). Settings: [.env.example](.env.example).
 
 ## Features
 
@@ -162,4 +182,10 @@ two-factor authentication, log-in limits, sessions and password reset.
 | `wsgi.py` | Entry point for a WSGI host |
 | `templates/`, `static/` | Pages, styles and the small `app.js` |
 | `tests/` | pytest suite |
-| `docs/` | ER diagram and other diagrams, deployment guide, analysis documents |
+| `auction_queries.sql` | SQL triggers, indexes and report queries |
+| `.env.example` | All settings the app reads from the environment |
+| `docs/` | ER diagram and other diagrams, deployment guide, analysis documents, aim, objectives, competitors and SWOT |
+
+The Python modules stay in the repository root instead of a `src/` folder, because Flask and the tests import
+them by name (`from wallet import ...`); moving them would break the imports and the WSGI entry point.
+Demo data is created by `seed.py` instead of a `seed/` folder.
