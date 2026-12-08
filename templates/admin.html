@@ -59,6 +59,19 @@
   {% else %}<div class="empty-inline">{{ _("No open reports.") }}</div>{% endif %}
 </section>
 
+<section class="panel" id="add-member">
+  <h2 class="panel-title">{{ icon('plus', 16) }} {{ _("Add member") }}</h2>
+  <p class="muted">{{ _("Create an account for a member. Give them the temporary password; they can change it on their profile.") }}</p>
+  <form method="post" class="form-grid admin-create">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="field"><span>{{ _("First name") }}</span><input type="text" name="first_name" required maxlength="100" autocomplete="off"></label>
+    <label class="field"><span>{{ _("Last name") }}</span><input type="text" name="last_name" required maxlength="100" autocomplete="off"></label>
+    <label class="field"><span>{{ _("Email") }}</span><input type="email" name="email" required maxlength="254" autocomplete="off"></label>
+    <label class="field"><span>{{ _("Temporary password (at least 8 characters)") }}</span><input type="text" name="password" required minlength="8" autocomplete="off"></label>
+    <button class="button" name="action" value="create_user">{{ icon('plus', 16) }}{{ _("Create account") }}</button>
+  </form>
+</section>
+
 <div class="admin-grid">
 <section class="panel">
   <div class="panel-head"><h2 class="panel-title">{{ _("Users") }}</h2><span class="muted">{{ users|length }}</span></div>
@@ -73,7 +86,14 @@
   <div class="panel-head"><h2 class="panel-title">{{ _("Lots") }}</h2><span class="muted">{{ lots|length }}</span></div>
   <ul class="row-list">{% for lot in lots %}<li>
     {{ thumb(lot) }}
-    <span class="row-main"><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">{{ lot['title'] }}</a><small class="status-text">{{ _(lot['status']) }}, {{ category_label(lot['category']) }}, {{ lot['current_price']|money }}</small></span>
+    <span class="row-main"><a href="{{ url_for('lot_detail', lot_id=lot['id']) }}">{{ lot['title'] }}</a><small class="status-text">{{ _(lot['status']) }}, {{ category_label(lot['category']) }}, {{ lot['current_price']|money }}</small>
+      <details class="inline-edit"><summary>{{ icon('edit', 14) }} {{ _("Edit") }}</summary>
+        <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lot_id" value="{{ lot['id'] }}">
+          <label class="field"><span>{{ _("Lot title") }}</span><input type="text" name="title" required maxlength="120" value="{{ lot['title'] }}"></label>
+          <label class="field"><span>{{ _("Category") }}</span><select name="category">{% for code, label in categories.items() %}<option value="{{ code }}" {{ 'selected' if lot['category'] == code }}>{{ _(label) }}</option>{% endfor %}</select></label>
+          <button class="button button-small" name="action" value="update_lot">{{ _("Save changes") }}</button>
+        </form>
+      </details></span>
     <form method="post" data-confirm="Delete “{{ lot['title'] }}”? Its bids are removed and deposits returned."><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="lot_id" value="{{ lot['id'] }}"><button class="button button-small button-danger-ghost" name="action" value="delete_lot">{{ icon('trash', 15) }}{{ _("Delete lot") }}</button></form>
   </li>{% else %}<li class="empty-inline">{{ _("No lots yet.") }}</li>{% endfor %}</ul>
 </section>

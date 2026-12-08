@@ -28,8 +28,8 @@ INFT3107 Basics of Information Systems (team 9).
 | --- | --- | --- |
 | 5 or more functions | Works | [app.py](app.py), [bidding.py](bidding.py), [wallet.py](wallet.py), [swaps.py](swaps.py) |
 | Multi-language (English, Russian, Kazakh) | Works | [i18n.py](i18n.py), [translations/](translations/) |
-| Search, filters and sorting | Works | [app.py](app.py) (`home`) |
-| Admin panel | Works | [app.py](app.py) (`admin`), [templates/admin.html](templates/admin.html) |
+| Search across lots, sellers and categories, filters and sorting | Works | [app.py](app.py) (`home`, `matching_sellers`, `matching_categories`) |
+| Admin panel (create members, edit and delete lots, block users) | Works | [app.py](app.py) (`admin`), [templates/admin.html](templates/admin.html) |
 
 Project documents (aim, objectives, competitors, SWOT): [docs/PROJECT_DOCUMENTS.md](docs/PROJECT_DOCUMENTS.md).
 AI usage: [AI_USAGE.md](AI_USAGE.md). Settings: [.env.example](.env.example).
@@ -45,11 +45,13 @@ AI usage: [AI_USAGE.md](AI_USAGE.md). Settings: [.env.example](.env.example).
 - **Item swaps:** a seller can also accept another item instead of money.
 - **Community:** favorites, public questions to the seller, seller pages with ratings, reports to the
   administrator, in-app notifications (outbid, won, sold, ending soon).
-- **Search:** text search, filters (status, category, condition, price, time left, swaps), sorting and pages.
+- **Search:** one search box finds lots by title or description, sellers by name and categories by name (in all
+  three languages); filters (status, category, condition, price, time left, swaps), sorting and pages.
 - **Interface:** English, Russian and Kazakh; light and dark theme; works on phones; prices in tenge (₸).
 - **Accounts and security:** password reset by e-mail, two-factor authentication, log-in limits, active
   sessions and a security log (see [Security](#security)).
-- **Administration:** block users, review reports, delete lots, reset a user's 2FA, statistics, a security log,
+- **Administration:** add member accounts, edit a lot's title and category, block users, review reports,
+  delete lots, reset a user's 2FA, statistics, a security log,
   and a check that every wallet balance equals its transaction history.
 
 ## Install and run
@@ -158,7 +160,7 @@ needs these settings in its WSGI file:
 python -m pytest
 ```
 
-137 automated tests cover accounts and roles, bidding and automatic bids, deposits and the wallet ledger,
+142 automated tests cover accounts and roles, bidding and automatic bids, deposits and the wallet ledger,
 soft close, swaps, notifications, filters, categories, currency, translations, the profile page,
 two-factor authentication, log-in limits, sessions and password reset.
 

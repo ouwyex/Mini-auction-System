@@ -689,3 +689,24 @@ a.stat:hover { background: var(--surface-2); }
   .recovery-codes { grid-template-columns: 1fr; }
 }
 .admin-log { margin-top: 1rem; }
+
+/* Search results beyond lots: matching sellers and categories */
+.search-extra { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin: 0 0 1.25rem; }
+.search-extra .panel + .panel { margin-top: 0; }
+.seller-results { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; padding: 0; list-style: none; }
+.seller-results a { display: flex; align-items: center; gap: .6rem; padding: .4rem .9rem .4rem .45rem; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: var(--surface); transition: border-color .15s; }
+.seller-results a:hover { border-color: var(--accent); }
+.seller-results .row-main { display: grid; line-height: 1.2; }
+.seller-results small { color: var(--muted); font-size: .76rem; }
+.search-extra .category-chips { flex-wrap: wrap; margin: 0; }
+.admin-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; margin-top: 1rem; }
+.admin-forms .panel + .panel { margin-top: 0; }
+.inline-edit { margin-top: .5rem; }
+.inline-edit summary { display: inline-flex; align-items: center; gap: .3rem; width: max-content; cursor: pointer; color: var(--muted); font-size: .82rem; list-style: none; }
+.inline-edit summary::-webkit-details-marker { display: none; }
+.inline-edit summary:hover { color: var(--accent); }
+.inline-edit[open] summary { color: var(--ink); }
+.inline-edit form { display: grid; grid-template-columns: 1fr 1fr auto; gap: .5rem; align-items: end; margin-top: .5rem; }
+.admin-create { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: .75rem; align-items: end; margin-top: .75rem; }
+@media (max-width: 900px) { .admin-create { grid-template-columns: 1fr 1fr; } .inline-edit form { grid-template-columns: 1fr; } }
+#add-member { margin: 1rem 0; }

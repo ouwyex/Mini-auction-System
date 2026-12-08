@@ -737,5 +737,20 @@
  "{} must be a number.": "{}: нужно ввести число.",
  "{} must be greater than zero.": "{}: значение должно быть больше нуля.",
  "{}: \"{}\"": "{}: «{}»",
- "{}: '{}'. Your swap offer was cancelled.": "{}: «{}». Ваше предложение обмена отменено."
+ "{}: '{}'. Your swap offer was cancelled.": "{}: «{}». Ваше предложение обмена отменено.",
+ "Sellers": "Продавцы",
+ "{n} live lot": "{n} активный лот",
+ "{n} live lots": "{n} активных лотов",
+ "Search lots, sellers or categories": "Поиск по лотам, продавцам и категориям",
+ "Search lots, sellers, categories": "Лоты, продавцы, категории",
+ "Add member": "Добавить участника",
+ "Create an account for a member. Give them the temporary password; they can change it on their profile.": "Создайте аккаунт для участника. Передайте ему временный пароль — он сможет сменить его в профиле.",
+ "Temporary password (at least 8 characters)": "Временный пароль (не меньше 8 символов)",
+ "Admin: member account created": "Админ: создан аккаунт участника",
+ "Admin: lot edited": "Админ: лот изменён",
+ "A member with this email already exists.": "Участник с таким email уже есть.",
+ "Account created for {}.": "Аккаунт для {} создан.",
+ "Lot {} updated.": "Лот {} обновлён.",
+ "Title must be between 1 and 120 characters.": "Название должно быть от 1 до 120 символов.",
+ "Choose a category from the list.": "Выберите категорию из списка."
 }

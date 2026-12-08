@@ -45,7 +45,7 @@
     </a>
     <form class="top-search" method="get" action="{{ url_for('home') }}" role="search">
       {{ icon('search', 16) }}
-      <input type="search" name="q" maxlength="100" placeholder="{{ _("Search lots") }}" aria-label="{{ _("Search lots") }}" value="{{ request.args.get('q', '') if ep == 'home' else '' }}">
+      <input type="search" name="q" maxlength="100" placeholder="{{ _("Search lots, sellers, categories") }}" aria-label="{{ _("Search lots, sellers or categories") }}" value="{{ request.args.get('q', '') if ep == 'home' else '' }}">
     </form>
     <nav class="main-nav" aria-label="{{ _("Main") }}">
       {{ nav_link('home', _('Explore')) }}

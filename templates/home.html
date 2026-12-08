@@ -51,7 +51,7 @@
   <summary class="button button-ghost filter-summary">{{ icon('filter', 16) }}{{ _("Filters") }}{% if is_filtered %}<span class="badge badge-soft">{{ _("On") }}</span>{% endif %}</summary>
   <form class="filter-bar" method="get" action="{{ url_for('home') }}#active-lots">
     <input type="hidden" name="status" value="{{ filters['status'] }}">
-    <label class="field field-grow"><span>{{ _("Search by title") }}</span>
+    <label class="field field-grow"><span>{{ _("Search lots, sellers or categories") }}</span>
       <span class="input-icon">{{ icon('search', 16) }}<input type="search" name="q" maxlength="100" value="{{ filters['q'] }}" placeholder="{{ _("What are you looking for?") }}"></span>
     </label>
     <input type="hidden" name="category" value="{{ filters['category'] }}">
@@ -84,6 +84,30 @@
     </div>
   </form>
   </details>
+
+  {% if filters['q'] and (sellers or search_categories) %}
+  <div class="search-extra">
+    {% if sellers %}
+    <section class="panel">
+      <h3 class="panel-title">{{ icon('user', 16) }} {{ _("Sellers") }}</h3>
+      <ul class="seller-results">{% for seller in sellers %}
+        <li><a href="{{ url_for('seller_page', user_id=seller['id']) }}">
+          <span class="avatar avatar-xs" style="--hue: {{ avatar_hue(seller['id']) }}">{{ initials(seller['first_name'], seller['last_name'], seller['email']) }}</span>
+          <span class="row-main"><strong>{{ public_name(seller['first_name'], seller['last_name'], seller['email']) }}</strong><small>{{ plural(seller['live_count'] or 0, "{n} live lot", "{n} live lots") }}</small></span>
+        </a></li>{% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% if search_categories %}
+    <section class="panel">
+      <h3 class="panel-title">{{ icon('tag', 16) }} {{ _("Categories") }}</h3>
+      <div class="category-chips">{% for code in search_categories %}
+        <a class="cat-chip" href="{{ url_for('home', status=filters['status'], category=code) }}#active-lots">{{ category_label(code) }}{% if category_counts.get(code) %}<span>{{ category_counts[code] }}</span>{% endif %}</a>{% endfor %}
+      </div>
+    </section>
+    {% endif %}
+  </div>
+  {% endif %}
 
   {% if lots %}
   <div class="cards">

@@ -412,6 +412,28 @@ def like_pattern(text):
     return f"%{escaped}%"
 
 
+def matching_categories(query):
+    """Category codes whose name contains the search text, in English, Russian or Kazakh."""
+    text = query.casefold()
+    return [code for code, label in media.CATEGORIES.items()
+            if any(text in i18n.gettext(lang, label).casefold() for lang in i18n.LANGUAGES)]
+
+
+def matching_sellers(database, query, limit=6):
+    """Members whose first or last name contains the search text and who have listed at least one lot.
+
+    Only names are searched, never emails, so the search cannot be used to find out who has an account."""
+    pattern = like_pattern(query)
+    return database.execute(
+        "SELECT users.id, users.first_name, users.last_name, users.email, COUNT(lots.id) AS lot_count, "
+        "SUM(lots.status = 'active') AS live_count FROM users JOIN lots ON lots.seller_id = users.id "
+        "WHERE users.role = 'user' AND users.is_blocked = 0 "
+        "AND (users.first_name LIKE ? ESCAPE '\\' OR users.last_name LIKE ? ESCAPE '\\' "
+        "OR (users.first_name || ' ' || users.last_name) LIKE ? ESCAPE '\\') "
+        "GROUP BY users.id ORDER BY live_count DESC, users.first_name LIMIT ?",
+        (pattern, pattern, pattern, limit)).fetchall()
+
+
 PAGE_SIZE = 12
 # Sort options for the home page: label and a fixed ORDER BY (never built from user text).
 SORTS = {
@@ -483,8 +505,17 @@ def home():
         sql += " AND current_price <= ?"
         params.append(max_price)
     if query:
-        sql += " AND title LIKE ? ESCAPE '\\'"
-        params.append(like_pattern(query))
+        # One search box finds lots by title, description, seller name or category name.
+        pattern = like_pattern(query)
+        conditions = ["title LIKE ? ESCAPE '\\'", "description LIKE ? ESCAPE '\\'",
+                      "seller_id IN (SELECT id FROM users WHERE first_name LIKE ? ESCAPE '\\' "
+                      "OR last_name LIKE ? ESCAPE '\\' OR (first_name || ' ' || last_name) LIKE ? ESCAPE '\\')"]
+        params.extend([pattern] * 5)
+        found_categories = matching_categories(query)
+        if found_categories:
+            conditions.append("category IN (%s)" % ", ".join("?" * len(found_categories)))
+            params.extend(found_categories)
+        sql += " AND (" + " OR ".join(conditions) + ")"
     # Soonest-closing first for live auctions; most recently closed first otherwise.
     if sort:
         sql += " ORDER BY " + SORTS[sort][1]
@@ -523,10 +554,26 @@ def home():
     page = min(page, pages)
     lot_rows = lot_rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
     counts = dict(get_db().execute("SELECT category, COUNT(*) FROM lots WHERE status = 'active' GROUP BY category"))
+    sellers = matching_sellers(get_db(), query) if query else []
+    search_categories = matching_categories(query) if query else []
     return render_template("home.html", lots=lot_rows, filters=filters, statuses=LOT_STATUSES,
+                           sellers=sellers, search_categories=search_categories,
                            is_filtered=is_filtered, category_counts=counts, total=total, page=page, pages=pages,
                            sorts=SORTS,
                            favorites=social.favorite_ids(get_db(), session.get("user_id")))
+
+
+def member_form_problem(first_name, last_name, email, password):
+    """The first problem with a new member's details, or None. Used by registration and the admin form."""
+    if not first_name or not last_name:
+        return "Enter your first and last name."
+    if len(first_name) > 100 or len(last_name) > 100:
+        return "Name fields must be 100 characters or fewer."
+    if not email or "@" not in email or len(email) > 254:
+        return "Enter a valid email address."
+    if len(password) < 8:
+        return "Password must be at least 8 characters."
+    return None
 
 
 @app.route("/register", methods=("GET", "POST"))
@@ -536,14 +583,9 @@ def register():
         last_name = request.form.get("last_name", "").strip()
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        if not first_name or not last_name:
-            flash("Enter your first and last name.", "error")
-        elif len(first_name) > 100 or len(last_name) > 100:
-            flash("Name fields must be 100 characters or fewer.", "error")
-        elif not email or "@" not in email or len(email) > 254:
-            flash("Enter a valid email address.", "error")
-        elif len(password) < 8:
-            flash("Password must be at least 8 characters.", "error")
+        problem = member_form_problem(first_name, last_name, email, password)
+        if problem:
+            flash(problem, "error")
         else:
             database = get_db()
             password_hash = generate_password_hash(password)  # hashed in both cases, so timing is the same
@@ -858,6 +900,7 @@ EVENT_LABELS = {
     "other_sessions_revoked": "Other sessions logged out", "admin_block_user": "Admin: user blocked",
     "admin_unblock_user": "Admin: user unblocked", "admin_reset_2fa": "Admin: 2FA reset",
     "admin_dismiss_report": "Admin: report dismissed", "admin_delete_lot": "Admin: lot deleted",
+    "admin_create_user": "Admin: member account created", "admin_update_lot": "Admin: lot edited",
 }
 app.jinja_env.globals["event_label"] = lambda code: _(EVENT_LABELS[code]) if code in EVENT_LABELS else code
 
@@ -1771,6 +1814,50 @@ def admin():
                                    details=f"lot {lot_id} '{lot['title']}'")
                 database.execute("DELETE FROM bids WHERE lot_id = ?", (lot_id,))
                 database.execute("DELETE FROM lots WHERE id = ?", (lot_id,))
+            elif action == "create_user":
+                # Create: an administrator opens an account for a member (for example at a campus event).
+                first_name = request.form.get("first_name", "").strip()
+                last_name = request.form.get("last_name", "").strip()
+                email = request.form.get("email", "").strip().lower()
+                password = request.form.get("password", "")
+                problem = member_form_problem(first_name, last_name, email, password)
+                if problem:
+                    flash(problem, "error")
+                    return redirect(url_for("admin") + "#add-member")
+                try:
+                    cursor = database.execute(
+                        "INSERT INTO users (first_name, last_name, email, password_hash, role) "
+                        "VALUES (?, ?, ?, ?, 'user')",
+                        (first_name, last_name, email, generate_password_hash(password)))
+                except sqlite3.IntegrityError:
+                    database.rollback()
+                    flash("A member with this email already exists.", "error")
+                    return redirect(url_for("admin") + "#add-member")
+                auth.log_event(database, "admin_create_user", user_id=session["user_id"],
+                               details=f"new user {cursor.lastrowid} {email}")
+                database.commit()
+                flash(f"Account created for {email}.", "success")
+                return redirect(url_for("admin"))
+            elif action == "update_lot":
+                # Update: fix a misleading title or a wrong category (moderation).
+                lot_id = int(request.form.get("lot_id", ""))
+                title = request.form.get("title", "").strip()
+                category = request.form.get("category", "").strip().lower()
+                if not title or len(title) > 120:
+                    flash("Title must be between 1 and 120 characters.", "error")
+                    return redirect(url_for("admin"))
+                if category not in media.CATEGORIES:
+                    flash("Choose a category from the list.", "error")
+                    return redirect(url_for("admin"))
+                changed = database.execute("UPDATE lots SET title = ?, category = ? WHERE id = ?",
+                                           (title, category, lot_id)).rowcount
+                if not changed:
+                    abort(404)
+                auth.log_event(database, "admin_update_lot", user_id=session["user_id"],
+                               details=f"lot {lot_id} '{title}', {category}")
+                database.commit()
+                flash(f"Lot {title} updated.", "success")
+                return redirect(url_for("admin"))
             else:
                 abort(400, description="Unknown admin action.")
         except ValueError:

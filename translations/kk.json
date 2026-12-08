@@ -737,5 +737,20 @@
  "{} must be a number.": "{}: сан енгізу керек.",
  "{} must be greater than zero.": "{}: мән нөлден үлкен болуы керек.",
  "{}: \"{}\"": "{}: «{}»",
- "{}: '{}'. Your swap offer was cancelled.": "{}: «{}». Айырбас ұсынысыңыз жойылды."
+ "{}: '{}'. Your swap offer was cancelled.": "{}: «{}». Айырбас ұсынысыңыз жойылды.",
+ "Sellers": "Сатушылар",
+ "{n} live lot": "{n} белсенді лот",
+ "{n} live lots": "{n} белсенді лот",
+ "Search lots, sellers or categories": "Лот, сатушы немесе санат бойынша іздеу",
+ "Search lots, sellers, categories": "Лот, сатушы, санат",
+ "Add member": "Қатысушы қосу",
+ "Create an account for a member. Give them the temporary password; they can change it on their profile.": "Қатысушыға аккаунт ашыңыз. Уақытша құпиясөзді беріңіз — ол оны профилінде ауыстыра алады.",
+ "Temporary password (at least 8 characters)": "Уақытша құпиясөз (кемінде 8 таңба)",
+ "Admin: member account created": "Админ: қатысушы аккаунты ашылды",
+ "Admin: lot edited": "Админ: лот өзгертілді",
+ "A member with this email already exists.": "Бұл email-мен қатысушы бұрыннан бар.",
+ "Account created for {}.": "{} үшін аккаунт ашылды.",
+ "Lot {} updated.": "{} лоты жаңартылды.",
+ "Title must be between 1 and 120 characters.": "Атауы 1-ден 120 таңбаға дейін болуы керек.",
+ "Choose a category from the list.": "Тізімнен санатты таңдаңыз."
 }
